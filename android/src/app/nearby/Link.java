@@ -1,0 +1,165 @@
+package app.nearby;
+
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.security.*;
+import java.security.cert.*;
+import java.util.*;
+import javax.net.ssl.*;
+
+/** The phone always initiates the connection. Only a pinned PC can issue commands. */
+final class Link implements Closeable {
+    static final int PORT = 43582;
+    static final String VERSION = "NearFile/1";
+    private static final SecureRandom RNG = new SecureRandom();
+    private final Socket socket = new Socket();
+    private DataInputStream in;
+    private DataOutputStream out;
+    private final byte[] buffer = new byte[128 * 1024];
+
+    static final class Entry {
+        final String name;
+        final boolean dir;
+        final long size, time;
+        Entry(String name, boolean dir, long size, long time) {
+            this.name = name; this.dir = dir; this.size = size; this.time = time;
+        }
+    }
+
+    interface Storage {
+        List<Entry> list(String path) throws Exception;
+        InputStream read(String path) throws Exception;
+        String mkdir(String parent, String name) throws Exception;
+        String write(String parent, String name, InputStream source, long length) throws Exception;
+    }
+    interface Events {
+        void code(String value);
+        void connected(String secret);
+        void forgotten();
+    }
+
+    static String hex(byte[] data) {
+        StringBuilder s = new StringBuilder();
+        for (byte b : data) s.append(Integer.toHexString(256 + (b & 255)).substring(1));
+        return s.toString();
+    }
+
+    static String hash(byte[] data) throws GeneralSecurityException {
+        return hex(MessageDigest.getInstance("SHA-256").digest(data));
+    }
+
+    static String randomId() {
+        byte[] b = new byte[32]; RNG.nextBytes(b); return hex(b);
+    }
+
+    private void send(String s) throws IOException {
+        byte[] b = s.getBytes(StandardCharsets.UTF_8);
+        if (b.length > 65536) throw new IOException("字段过长");
+        out.writeInt(b.length); out.write(b);
+    }
+
+    private String receive() throws IOException {
+        int n = in.readInt();
+        if (n < 0 || n > 65536) throw new IOException("无效消息");
+        byte[] b = new byte[n]; in.readFully(b);
+        return new String(b, StandardCharsets.UTF_8);
+    }
+
+    void run(String host, String pin, String id, String name, String secret,
+             Storage storage, Events events) throws Exception {
+        socket.connect(new InetSocketAddress(host, PORT), 5000);
+        socket.setSoTimeout(10000);
+        socket.setTcpNoDelay(true);
+        SSLContext ctx = SSLContext.getInstance("TLS");
+        ctx.init(null, new TrustManager[] { new X509TrustManager() {
+            public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+            public void checkClientTrusted(X509Certificate[] c, String type) throws CertificateException {
+                throw new CertificateException();
+            }
+            public void checkServerTrusted(X509Certificate[] c, String type) throws CertificateException {
+                try {
+                    c[0].checkValidity();
+                    if (!hash(c[0].getEncoded()).equals(pin)) throw new CertificateException("电脑指纹不匹配");
+                } catch (GeneralSecurityException e) { throw new CertificateException(e); }
+            }
+        } }, RNG);
+        SSLSocket tls = (SSLSocket)ctx.getSocketFactory().createSocket(socket, host, PORT, true);
+        tls.startHandshake();
+        in = new DataInputStream(new BufferedInputStream(tls.getInputStream(), 65536));
+        out = new DataOutputStream(new BufferedOutputStream(tls.getOutputStream(), 65536));
+        send(VERSION); send(id); send(name); send(secret);
+        if (secret.isEmpty()) {
+            String code = String.format(Locale.ROOT, "%06d", RNG.nextInt(1000000));
+            String salt = randomId();
+            send(hash((pin + salt + code).getBytes(StandardCharsets.US_ASCII)));
+            out.flush();
+            socket.setSoTimeout(125000);
+            events.code(code);
+            String typed = receive();
+            if (!MessageDigest.isEqual(code.getBytes(StandardCharsets.US_ASCII),
+                                       typed.getBytes(StandardCharsets.UTF_8)))
+                throw new IOException("验证码不正确，请重新连接");
+            secret = randomId();
+            send(salt); send(secret);
+        }
+        out.flush();
+        socket.setSoTimeout(60000);
+        String status = receive();
+        if ("GONE".equals(status)) { events.forgotten(); return; }
+        if (!"OK".equals(status)) throw new IOException("连接请求已失效");
+        events.connected(secret);
+        while (true) {
+            String op = receive();
+            if ("FORGET".equals(op)) { events.forgotten(); return; }
+            if ("PING".equals(op)) send("OK");
+            else if ("LIST".equals(op)) {
+                String path = receive();
+                List<Entry> files;
+                try { files = storage.list(path); }
+                catch (Exception e) { error(e); continue; }
+                send("OK"); out.writeInt(files.size());
+                for (Entry f : files) {
+                    send(f.name); out.writeBoolean(f.dir); out.writeLong(f.size); out.writeLong(f.time);
+                }
+            } else if ("GET".equals(op)) {
+                String path = receive();
+                InputStream stream;
+                try { stream = Objects.requireNonNull(storage.read(path)); }
+                catch (Exception e) { error(e); continue; }
+                try (InputStream file = stream) {
+                    send("OK");
+                    int n;
+                    while ((n = file.read(buffer)) != -1) {
+                        if (n > 0) { out.writeInt(n); out.write(buffer, 0, n); }
+                    }
+                }
+                out.writeInt(0);
+            } else if ("MKDIR".equals(op) || "PUT".equals(op)) {
+                String parent = receive(), filename = receive();
+                String actual;
+                if ("PUT".equals(op)) {
+                    long size = in.readLong();
+                    if (size < 0) throw new IOException("文件长度无效");
+                    // A failed write may leave unread bytes, so close this connection.
+                    try { actual = storage.write(parent, filename, in, size); }
+                    catch (Exception e) { error(e); throw e; }
+                } else {
+                    try { actual = storage.mkdir(parent, filename); }
+                    catch (Exception e) { error(e); continue; }
+                }
+                send("OK"); send(actual);
+            } else throw new IOException("不支持的操作");
+            out.flush();
+        }
+    }
+
+    private void error(Exception e) throws IOException {
+        send("手机无法完成操作，请检查共享目录权限和剩余空间。 " +
+             (e.getMessage() == null ? "" : e.getMessage()));
+        out.flush();
+    }
+    public void close() {
+        try { socket.close(); } catch (IOException ignored) {}
+    }
+}

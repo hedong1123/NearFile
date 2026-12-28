@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.IO"/>
+    <Using Include="System.Net"/>
+    <Compile Include="../desktop/Hub.cs" Link="Hub.cs"/>
+    <Compile Include="../desktop/Wire.cs" Link="Wire.cs"/>
+    <Compile Include="../desktop/DeferredFiles.cs" Link="DeferredFiles.cs"/>
+  </ItemGroup>
+</Project>

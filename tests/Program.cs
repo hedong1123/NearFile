@@ -1,0 +1,97 @@
+using NearFile;
+using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+
+Exception? failure = null;
+var sta = new Thread(() =>
+{
+    try
+    {
+        var ready = new TaskCompletionSource<string[]>();
+        var deferred = new System.Windows.DataObject(new DeferredFiles(ready.Task));
+        var native = (IDataObject)deferred;
+        var format = new FORMATETC { cfFormat = 15, tymed = TYMED.TYMED_HGLOBAL, lindex = -1, dwAspect = DVASPECT.DVASPECT_CONTENT };
+        if (native.QueryGetData(ref format) != 0) throw new Exception("CF_HDROP missing");
+        string path = Path.GetFullPath("中文测试.txt");
+        _ = Task.Run(async () => { await Task.Delay(150); ready.SetResult([path]); });
+        native.GetData(ref format, out var medium);
+        try
+        {
+            var text = new System.Text.StringBuilder(1024);
+            if (DragQueryFile(medium.unionmember, 0, text, text.Capacity) == 0 || text.ToString() != path)
+                throw new Exception("Explorer drag path mismatch");
+        }
+        finally { ReleaseStgMedium(ref medium); }
+    }
+    catch (Exception e) { failure = e; }
+});
+sta.SetApartmentState(ApartmentState.STA);
+sta.Start();
+if (!sta.Join(5000)) throw new TimeoutException("Shell data object timed out");
+if (failure != null) throw failure;
+Console.WriteLine("Explorer CF_HDROP delayed rendering passed.");
+
+[DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+static extern uint DragQueryFile(IntPtr drop, uint index, System.Text.StringBuilder name, int length);
+[DllImport("ole32.dll")]
+static extern void ReleaseStgMedium(ref STGMEDIUM medium);
+
+string work = Directory.CreateTempSubdirectory("NearFile-").FullName;
+try
+{
+    foreach (string name in new[] { @"..\a", "NUL.txt", "a:b", "a.", "C:\\test", "   " })
+    {
+        string safe = Wire.Destination(work, name);
+        if (Path.GetDirectoryName(Path.GetFullPath(safe)) != work || Path.GetFileName(safe) == name)
+            throw new Exception("Unsafe Windows path");
+    }
+    Console.WriteLine("Windows path tests passed.");
+    await PairTests.Run(work);
+    if (!args.Contains("--phone")) return;
+    var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NearFile");
+    using var hub = new Hub(dir);
+    hub.Start();
+    Console.WriteLine("Waiting for phone...");
+    var deadline = DateTime.UtcNow.AddMinutes(6);
+    while (hub.Phones.All(p => hub.Find(p.Id) == null))
+    {
+        if (DateTime.UtcNow > deadline) throw new TimeoutException();
+        if (hub.Waiting.FirstOrDefault() is { } req)
+        {
+            Console.WriteLine($"Request {req}. Enter the phone code.");
+            string? code = Console.ReadLine();
+            req.Input.TrySetResult(code ?? "");
+            Console.WriteLine(await req.Result.Task == null ? "Pairing failed" : "Paired");
+        }
+        else await Task.Delay(200);
+    }
+    var phone = hub.Phones.Single(p => hub.Find(p.Id) != null);
+    var session = hub.Find(phone.Id)!;
+    Console.WriteLine("Connected: " + phone.Name);
+    await session.Run(w =>
+    {
+        Console.WriteLine($"Directory listing OK. Items: {w.List("").Count}");
+        string name = "近传测试-" + Guid.NewGuid().ToString("N")[..8];
+        var from = Directory.CreateDirectory(Path.Combine(work, name));
+        Directory.CreateDirectory(Path.Combine(from.FullName, "空目录"));
+        string sub = from.CreateSubdirectory("嵌套").FullName;
+        File.WriteAllBytes(Path.Combine(sub, "hello.bin"), RandomNumberGenerator.GetBytes(4194327));
+        File.WriteAllText(Path.Combine(sub, "空.txt"), "");
+        File.WriteAllText(Path.Combine(from.FullName, "使用说明.txt"), "NearFile test ✓");
+        var dest = Directory.CreateDirectory(Path.Combine(work, "return"));
+        w.Upload(from.FullName, "", (_, _) => {});
+        var remote = w.List("").Single(f => f.Name == name && f.IsDirectory);
+        string path = w.Download("", remote, dest.FullName, (_, _) => {});
+        if (!Directory.Exists(Path.Combine(path, "空目录"))) throw new Exception("Missing empty directory");
+        foreach (var f in from.EnumerateFiles("*", SearchOption.AllDirectories))
+        {
+            var copy = Path.Combine(path, Path.GetRelativePath(from.FullName, f.FullName));
+            if (!SHA256.HashData(File.ReadAllBytes(copy)).SequenceEqual(SHA256.HashData(File.ReadAllBytes(f.FullName))))
+                throw new Exception("File content mismatch");
+        }
+        Console.WriteLine($"Roundtrip verified: {name}");
+        return true;
+    });
+}
+finally { Directory.Delete(work, true); }

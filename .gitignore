@@ -1,0 +1,12 @@
+.tools/
+dist/
+**/obj/
+**/bin/
+**/build/
+*.jks
+*.keystore
+*.pfx
+*.user
+.vs/
+.idea/
+local.properties

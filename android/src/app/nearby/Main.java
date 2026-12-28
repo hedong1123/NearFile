@@ -1,0 +1,170 @@
+package app.nearby;
+
+import android.app.*;
+import android.content.*;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.*;
+import android.provider.DocumentsContract;
+import android.view.*;
+import android.widget.*;
+
+public final class Main extends Activity {
+    private static final int INK = 0xff1c1d20, MUTED = 0xff70737a, LIGHT = 0xfff5f6f7;
+    private LinearLayout page;
+    private Sharing service;
+    private final ServiceConnection binding = new ServiceConnection() {
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            service = ((Sharing.Local)binder).get();
+            service.changed = Main.this::render;
+            render();
+        }
+        public void onServiceDisconnected(ComponentName name) { service = null; }
+    };
+
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.WHITE);
+        scroll.setOnApplyWindowInsetsListener((v, in) -> {
+            v.setPadding(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(),
+                in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom());
+            return in;
+        });
+        page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(24), dp(26), dp(24), dp(36));
+        scroll.addView(page); setContentView(scroll);
+        bindService(new Intent(this, Sharing.class), binding, BIND_AUTO_CREATE);
+    }
+    protected void onDestroy() {
+        if (service != null) service.changed = null;
+        unbindService(binding); super.onDestroy();
+    }
+    private int dp(int px) { return Math.round(getResources().getDisplayMetrics().density * px); }
+    private GradientDrawable rounded(int color, int radius) {
+        GradientDrawable bg = new GradientDrawable(); bg.setColor(color); bg.setCornerRadius(dp(radius)); return bg;
+    }
+    private LinearLayout row(LinearLayout box, boolean horizontal, int top) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        if (horizontal) r.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(top); box.addView(r, lp); return r;
+    }
+    private TextView text(LinearLayout parent, String label, int size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(label); t.setTextSize(size); t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setPadding(0, dp(3), 0, dp(3)); t.setLineSpacing(dp(2), 1);
+        parent.addView(t); return t;
+    }
+    private void grow(View v) { v.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1)); }
+    private void button(LinearLayout box, String label, boolean primary, Runnable click) {
+        TextView t = text(box, label, 14, primary ? Color.WHITE : INK, true);
+        t.setPadding(dp(16), dp(12), dp(16), dp(12)); t.setGravity(Gravity.CENTER);
+        t.setBackground(rounded(primary ? INK : 0xffebedef, 24));
+        t.setOnClickListener(v -> click.run());
+    }
+    private LinearLayout panel() {
+        LinearLayout card = row(page, false, 12); card.setBackground(rounded(LIGHT, 18));
+        card.setPadding(dp(18), dp(15), dp(18), dp(17)); return card;
+    }
+    private void start() {
+        startForegroundService(new Intent(this, Sharing.class));
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 3);
+    }
+    private void pick() {
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
+                      Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), 1);
+    }
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != 1 || result != RESULT_OK || data == null || data.getData() == null || service == null) return;
+        Uri uri = data.getData();
+        int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        try {
+            getContentResolver().takePersistableUriPermission(uri, flags);
+            String old = service.folder;
+            service.setFolder(uri.toString());
+            if (!old.isEmpty() && !old.equals(service.folder)) {
+                try { getContentResolver().releasePersistableUriPermission(Uri.parse(old), flags); }
+                catch (SecurityException ignored) {}
+            }
+            start();
+        } catch (SecurityException e) { toast("请授予目录的读写权限"); }
+    }
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+    private void render() {
+        Sharing s = service;
+        page.removeAllViews();
+        LinearLayout heading = row(page, true, 0);
+        grow(text(heading, "近传", 30, INK, true));
+        text(heading, s.sharing ? "●  正在共享" : "○  未共享", 13, s.sharing ? 0xff15845a : MUTED, false);
+        text(page, Build.MODEL + "   /   Android " + Build.VERSION.RELEASE, 14, MUTED, false);
+        LinearLayout share = panel();
+        text(share, "共享文件夹", 16, INK, true);
+        boolean empty = s.folder.isEmpty();
+        text(share, empty ? "选择一个文件夹，允许已配对的电脑查看和写入其中的文件。" :
+            DocumentsContract.getTreeDocumentId(Uri.parse(s.folder)), 14, MUTED, false);
+        LinearLayout actions = row(share, true, 12);
+        if (empty) button(actions, "选择文件夹", true, this::pick);
+        else {
+            button(actions, s.sharing ? "停止共享" : "开始共享", true, () -> {
+                if (s.sharing) s.pause(); else start();
+            });
+            View gap = new View(this); actions.addView(gap, dp(8), 1);
+            button(actions, "更换目录", false, this::pick);
+        }
+        for (Sharing.Computer c : s.devices.values()) {
+            if (c.code.isEmpty()) continue;
+            LinearLayout code = panel();
+            text(code, "正在连接 " + c.name, 15, INK, true);
+            TextView digits = text(code, c.code, 36, INK, true); digits.setLetterSpacing(0.16f);
+            text(code, "请在电脑上点击「添加设备」，两分钟内输入验证码。仅向你信任的电脑提供。", 14, MUTED, false);
+            button(row(code, true, 10), "取消配对", false, () -> { s.disconnect(c); render(); });
+        }
+        for (boolean paired : new boolean[]{true, false}) {
+            int count = 0;
+            for (Sharing.Computer c : s.devices.values()) {
+                if (c.saved() != paired || (!paired && !Sharing.recent(c) && c.link == null)) continue;
+                if (++count == 1) text(row(page, false, 28), paired ? "我的电脑" : "附近的电脑", 18, INK, true);
+                LinearLayout item = row(page, true, 8);
+                item.setPadding(0, dp(8), 0, dp(8));
+                TextView icon = text(item, "PC", 14, INK, true);
+                icon.setGravity(Gravity.CENTER); icon.setBackground(rounded(LIGHT, 13));
+                icon.setLayoutParams(new LinearLayout.LayoutParams(dp(46), dp(46)));
+                LinearLayout labels = row(item, false, 0); grow(labels);
+                labels.setPadding(dp(14), 0, dp(8), 0);
+                text(labels, c.name, 16, INK, true);
+                text(labels, !c.error.isEmpty() ? c.error : c.online ? "已连接" :
+                    c.link != null ? "正在连接…" : Sharing.recent(c) ? c.ip : "离线", 13, MUTED, false);
+                text(item, paired ? "详情  ›" : "连接  ›", 14, INK, false);
+                item.setBackgroundResource(android.R.drawable.list_selector_background);
+                item.setOnClickListener(v -> {
+                    if (paired) details(c);
+                    else if (empty) pick();
+                    else if (!s.sharing) toast("请先开始共享");
+                    else s.connect(c);
+                });
+            }
+            if (!paired && count == 0) {
+                text(row(page, false, 28), "正在查找附近的电脑…", 17, INK, true);
+                text(page, "让手机和电脑连接同一局域网，并打开 Windows 版近传。", 14, MUTED, false);
+            }
+        }
+    }
+    private void details(Sharing.Computer c) {
+        new AlertDialog.Builder(this).setTitle(c.name)
+            .setMessage("Windows  ·  " + (c.online ? "已连接" : "未连接") + "\n" +
+                    c.ip + "\n\n设备指纹\n" + c.pin)
+            .setPositiveButton("关闭", null)
+            .setNegativeButton("删除设备", (d, w) -> new AlertDialog.Builder(this)
+                .setTitle("删除这台电脑？").setMessage("将立即断开连接，之后需要重新配对。")
+                .setNegativeButton("取消", null).setPositiveButton("删除", (a,b) -> service.forget(c)).show())
+            .show();
+    }
+}
