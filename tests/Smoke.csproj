@@ -12,5 +12,6 @@
     <Compile Include="../desktop/Hub.cs" Link="Hub.cs"/>
     <Compile Include="../desktop/Wire.cs" Link="Wire.cs"/>
     <Compile Include="../desktop/DeferredFiles.cs" Link="DeferredFiles.cs"/>
+    <Compile Include="../desktop/VideoOrientation.cs" Link="VideoOrientation.cs"/>
   </ItemGroup>
 </Project>

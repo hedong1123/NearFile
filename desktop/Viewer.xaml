@@ -1,18 +1,62 @@
 <Window x:Class="NearFile.Viewer" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Width="890" Height="610" MinHeight="340" MinWidth="480"
- WindowStartupLocation="CenterOwner" Background="#151618" PreviewKeyDown="KeyPressed" Loaded="Start" Closed="Stop">
- <DockPanel>
-   <DockPanel Name="Controls" DockPanel.Dock="Bottom" Margin="16,6,16,12" Visibility="Collapsed">
-     <Button Name="Toggle" Click="PlayPause" Content="暂停" Background="#F0F0F0" Padding="14,6"/>
-     <TextBlock Name="Position" Foreground="White" DockPanel.Dock="Right" Margin="12,0,0,0"/>
-     <Slider Name="Timeline" Minimum="0" Maximum="1" VerticalAlignment="Center" Margin="13,0,0,0"
-       IsMoveToPointEnabled="True" ValueChanged="Seek"/>
-   </DockPanel>
-   <Grid>
-     <Image Name="Picture" Stretch="Uniform"/>
-     <MediaElement Name="Player" LoadedBehavior="Manual" UnloadedBehavior="Close" MediaOpened="Opened"
-                   MediaFailed="Unavailable" MediaEnded="Ended" Stretch="Uniform" Visibility="Collapsed"/>
-     <TextBlock Name="Warning" Foreground="White" HorizontalAlignment="Center"/>
-   </Grid>
- </DockPanel>
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Width="940" Height="660" MinHeight="320" MinWidth="520"
+ WindowStartupLocation="CenterOwner" Background="#131416" PreviewKeyDown="KeyPressed" Loaded="Start" Closed="Stop"
+ PreviewMouseMove="ShowTools" InputMethod.IsInputMethodEnabled="False" Focusable="True"
+ FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13">
+ <Window.Resources>
+   <Style x:Key="Tool" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+     <Setter Property="Foreground" Value="#F3F3F4"/>
+     <Setter Property="Padding" Value="10,7"/>
+     <Setter Property="Height" Value="34"/>
+   </Style>
+   <Style x:Key="Symbol" TargetType="Button" BasedOn="{StaticResource Tool}">
+     <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+     <Setter Property="FontSize" Value="16"/>
+     <Setter Property="Width" Value="38"/>
+   </Style>
+ </Window.Resources>
+ <Grid>
+   <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <Canvas Name="Stage" Background="Transparent" ClipToBounds="True" SizeChanged="Resized"
+           MouseWheel="Wheel" MouseLeftButtonDown="Press" MouseLeftButtonUp="Release"
+           MouseMove="Pan" LostMouseCapture="CaptureEnded">
+     <Grid Name="Surface" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
+       <Grid.RenderTransform><RotateTransform x:Name="Rotation"/></Grid.RenderTransform>
+       <Image Name="Picture" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+       <MediaElement Name="Player" LoadedBehavior="Manual" UnloadedBehavior="Close" MediaOpened="Opened"
+                     MediaFailed="Unavailable" MediaEnded="Ended" Stretch="Uniform" Visibility="Collapsed"/>
+     </Grid>
+   </Canvas>
+   <TextBlock Name="Warning" Foreground="White" HorizontalAlignment="Center" IsHitTestVisible="False"/>
+   <Border Grid.Row="1" Name="Toolbar" Background="#F5202124" Padding="12,9" VerticalAlignment="Bottom">
+     <DockPanel>
+       <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+         <Button Style="{StaticResource Symbol}" Click="TurnLeft" Content="&#xE7AD;" ToolTip="向左旋转 90° (Shift+R)"
+                 AutomationProperties.Name="向左旋转" RenderTransformOrigin="0.5,0.5">
+           <Button.RenderTransform><ScaleTransform ScaleX="-1"/></Button.RenderTransform>
+         </Button>
+         <Button Style="{StaticResource Symbol}" Click="TurnRight" Content="&#xE7AD;" ToolTip="向右旋转 90° (R)" AutomationProperties.Name="向右旋转"/>
+         <Border Width="1" Height="16" Background="#535459" Margin="9,0"/>
+         <Button Style="{StaticResource Tool}" Name="Expand" Click="ToggleFull" ToolTip="切换全屏 (F11)" MinWidth="76">
+           <StackPanel Orientation="Horizontal">
+             <TextBlock Name="FullIcon" FontFamily="Segoe MDL2 Assets" FontSize="15" Text="&#xE740;"/>
+             <TextBlock Name="FullLabel" Margin="7,0,0,0" Text="全屏"/>
+           </StackPanel>
+         </Button>
+       </StackPanel>
+       <StackPanel Name="ZoomTools" Orientation="Horizontal" DockPanel.Dock="Left">
+         <Button Style="{StaticResource Symbol}" Click="ZoomOut" Content="&#xE738;" ToolTip="缩小 (-)" AutomationProperties.Name="缩小"/>
+         <Button Name="ZoomLevel" Style="{StaticResource Tool}" MinWidth="66" Content="100%" Click="ResetZoom" ToolTip="恢复适应窗口 (0)"/>
+         <Button Style="{StaticResource Symbol}" Click="ZoomIn" Content="&#xE710;" ToolTip="放大 (+)" AutomationProperties.Name="放大"/>
+         <Button Style="{StaticResource Tool}" Content="适应窗口" Click="ResetZoom"/>
+       </StackPanel>
+       <DockPanel Name="Controls" Visibility="Collapsed" Margin="0,0,12,0">
+         <Button Name="Toggle" Style="{StaticResource Symbol}" Click="PlayPause" Content="&#xE769;" ToolTip="播放 / 暂停 (空格)" AutomationProperties.Name="播放或暂停"/>
+         <TextBlock Name="Position" Foreground="White" DockPanel.Dock="Right" Margin="10,0,0,0" FontSize="12"/>
+         <Slider Name="Timeline" Minimum="0" Maximum="1" VerticalAlignment="Center" Margin="10,0,0,0"
+           IsMoveToPointEnabled="True" ValueChanged="Seek"/>
+       </DockPanel>
+     </DockPanel>
+   </Border>
+ </Grid>
 </Window>

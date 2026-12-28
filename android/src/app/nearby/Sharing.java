@@ -2,6 +2,9 @@ package app.nearby;
 
 import android.app.*;
 import android.content.*;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
+import android.net.wifi.WifiManager;
 import android.os.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -11,7 +14,8 @@ public final class Sharing extends Service {
     private static final long DISCOVERY_TTL = 10000;
     static final class Computer {
         String pin, name, advertisedName, ip, token = "", code = "", error = "";
-        long seen;
+        long seen, nextRetry;
+        String lastHost = "";
         Link link;
         boolean online;
         boolean saved() { return !token.isEmpty(); }
@@ -26,6 +30,8 @@ public final class Sharing extends Service {
     private volatile boolean stopped;
     private SharedPreferences prefs;
     private String id;
+    private PowerManager.WakeLock cpu;
+    private WifiManager.WifiLock wifi;
     Runnable changed;
     String folder;
     boolean sharing, album, searching = true, refreshing;
@@ -45,12 +51,17 @@ public final class Sharing extends Service {
             Computer c = new Computer();
             c.pin = pin; c.token = prefs.getString(pin, "");
             c.name = prefs.getString("name" + pin, "Windows"); c.ip = "";
+            c.lastHost = prefs.getString("host" + pin, "");
             devices.put(pin, c);
         }
         new Thread(this::discover, "discovery").start();
     }
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || "stop".equals(intent.getAction())) { pause(); return START_NOT_STICKY; }
+        // Only the system may restart a previously started sticky service with a null intent.
+        if ((intent != null && "stop".equals(intent.getAction())) || (folder.isEmpty() && !album)) {
+            pause();
+            return START_NOT_STICKY;
+        }
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("share", "局域网共享", NotificationManager.IMPORTANCE_LOW));
         PendingIntent home = PendingIntent.getActivity(this, 0, new Intent(this, Main.class), PendingIntent.FLAG_IMMUTABLE);
@@ -61,13 +72,34 @@ public final class Sharing extends Service {
             .setOngoing(true).setContentIntent(home)
             .addAction(new Notification.Action.Builder(null, "停止共享", stop).build()).build());
         sharing = true;
+        holdNetwork();
         for (Computer c : devices.values()) if (c.saved() && c.seen != 0) connect(c);
         refresh();
-        return START_NOT_STICKY;
+        return START_STICKY;
+    }
+    private void holdNetwork() {
+        // A partial lock keeps the service processing TLS requests without lighting the screen.
+        if (cpu == null) {
+            cpu = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NearFile:sharing");
+            cpu.setReferenceCounted(false);
+        }
+        if (!cpu.isHeld()) cpu.acquire();
+        WifiManager manager = getApplicationContext().getSystemService(WifiManager.class);
+        if (manager == null) return;
+        if (wifi == null) {
+            wifi = manager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "NearFile:wifi");
+            wifi.setReferenceCounted(false);
+        }
+        if (!wifi.isHeld()) wifi.acquire();
+    }
+    private void releaseNetwork() {
+        if (wifi != null && wifi.isHeld()) wifi.release();
+        if (cpu != null && cpu.isHeld()) cpu.release();
     }
     void pause() {
         sharing = false;
         for (Computer c : devices.values()) disconnect(c);
+        releaseNetwork();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
         refresh();
@@ -87,7 +119,18 @@ public final class Sharing extends Service {
     void refresh() { if (changed != null) changed.run(); }
     private void checkPresence() {
         if (stopped) return;
-        if (expireBefore(SystemClock.elapsedRealtime() - DISCOVERY_TTL)) refresh();
+        long now = SystemClock.elapsedRealtime();
+        if (expireBefore(now - DISCOVERY_TTL)) refresh();
+        // Some access points suppress broadcasts to sleeping phones. Retry the last
+        // authenticated address directly, still verifying the pinned TLS certificate.
+        if (sharing) for (Computer c : devices.values()) {
+            if (!c.saved() || c.link != null || c.lastHost.isEmpty() || now < c.nextRetry) continue;
+            c.nextRetry = now + 15000;
+            ConnectivityManager net = getSystemService(ConnectivityManager.class);
+            NetworkCapabilities caps = net.getNetworkCapabilities(net.getActiveNetwork());
+            if (caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) connect(c, c.lastHost, c.name);
+        }
         ui.postDelayed(this::checkPresence, 1000);
     }
     // All mutations of the device list run on the main thread, even when
@@ -97,7 +140,7 @@ public final class Sharing extends Service {
         for (Iterator<Computer> it = devices.values().iterator(); it.hasNext();) {
             Computer c = it.next();
             if (c.seen != 0 && c.seen >= cutoff) continue;
-            if (c.online && c.link.missedHeartbeats(SystemClock.elapsedRealtime())) {
+            if (c.online && c.link.missedHeartbeats()) {
                 disconnect(c);
                 changed = true;
             }
@@ -180,10 +223,13 @@ public final class Sharing extends Service {
         else if (update) refresh();
     }
     void connect(Computer c) {
+        connect(c, c.ip, c.advertisedName);
+    }
+    private void connect(Computer c, String host, String name) {
         if (c.link != null || (folder.isEmpty() && !album) || !sharing) return;
         Link link = new Link();
         c.link = link; c.error = ""; refresh();
-        String host = c.ip, token = c.token, name = c.advertisedName;
+        String token = c.token;
         Tree tree = folder.isEmpty() ? null : new Tree(getContentResolver(), folder);
         Gallery gallery = album && Gallery.available(this) ? new Gallery(this) : null;
         if (tree == null && gallery == null) { disconnect(c); return; }
@@ -196,10 +242,11 @@ public final class Sharing extends Service {
                     public void connected(String key) {
                         ui.post(() -> {
                             if (c.link != link) return;
-                            c.name = name; c.ip = host;
+                            c.name = c.advertisedName = name; c.ip = c.lastHost = host;
                             c.seen = SystemClock.elapsedRealtime();
                             c.code = ""; c.online = true; c.token = key;
-                            prefs.edit().putString(c.pin, key).putString("name" + c.pin, c.name).apply();
+                            prefs.edit().putString(c.pin, key).putString("name" + c.pin, c.name)
+                                .putString("host" + c.pin, host).apply();
                             refresh();
                         });
                     }
@@ -210,7 +257,7 @@ public final class Sharing extends Service {
             } catch (Exception e) {
                 ui.post(() -> {
                     if (c.link != link) return;
-                    if (c.online) c.seen = 0;
+                    if (c.online) { c.seen = 0; c.nextRetry = SystemClock.elapsedRealtime() + 1500; }
                     c.error = c.saved() ? "" : (c.code.isEmpty() ? "连接失败，请检查网络" : "验证码错误或已过期");
                     disconnect(c); refresh();
                 });
@@ -224,11 +271,13 @@ public final class Sharing extends Service {
     }
     void forget(Computer c) {
         disconnect(c); c.token = ""; c.error = "";
-        prefs.edit().remove(c.pin).remove("name" + c.pin).apply();
+        c.lastHost = "";
+        prefs.edit().remove(c.pin).remove("name" + c.pin).remove("host" + c.pin).apply();
         refresh();
     }
     public void onDestroy() {
         stopped = true;
+        releaseNetwork();
         if (udp != null) udp.close();
         ui.removeCallbacksAndMessages(null);
         for (Computer c : devices.values()) disconnect(c);

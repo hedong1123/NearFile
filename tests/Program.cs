@@ -47,8 +47,11 @@ try
             throw new Exception("Unsafe Windows path");
     }
     Console.WriteLine("Windows path tests passed.");
+    VideoTests.Run(work);
+    foreach (string sample in args.Where(x => x.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)))
+        Console.WriteLine($"{Path.GetFileName(sample)}: {VideoOrientation.Read(sample)}");
     await PairTests.Run(work);
-    if (!args.Contains("--phone") && !args.Contains("--album")) return;
+    if (!args.Contains("--phone") && !args.Contains("--album") && !args.Contains("--idle")) return;
     var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NearFile");
     using var hub = new Hub(dir);
     hub.Start();
@@ -69,6 +72,18 @@ try
     var phone = hub.Phones.Single(p => hub.Find(p.Id) != null);
     var session = hub.Find(phone.Id)!;
     Console.WriteLine("Connected: " + phone.Name);
+    if (args.Contains("--idle"))
+    {
+        // Leave long idle intervals so background heartbeats must keep the original TLS session alive.
+        for (int i = 0; i <= 6; i++)
+        {
+            if (i > 0) await Task.Delay(TimeSpan.FromSeconds(30));
+            if (hub.Find(phone.Id) != session) throw new IOException("Unexpected reconnect");
+            var count = await session.Run(w => session.HasFiles ? w.List("").Count : w.Gallery().Count);
+            Console.WriteLine($"{DateTime.Now:HH:mm:ss} same session, read {count} items");
+        }
+        return;
+    }
     if (args.Contains("--album"))
     {
         if (!session.HasAlbum) throw new Exception("Enable album sharing first");

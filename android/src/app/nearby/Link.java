@@ -18,9 +18,10 @@ final class Link implements Closeable {
 
     // The PC sends a heartbeat every five seconds while idle. Do not time out
     // active transfers or slow document providers just because discovery stopped.
-    boolean missedHeartbeats(long now) {
+    boolean missedHeartbeats() {
         long start = waitingSince;
-        return start > 0 && now - start >= 15000;
+        // Time spent suspended is not evidence of a failed connection.
+        return start > 0 && android.os.SystemClock.uptimeMillis() - start >= 30000;
     }
     private DataInputStream in;
     private DataOutputStream out;
@@ -88,6 +89,7 @@ final class Link implements Closeable {
         socket.connect(new InetSocketAddress(host, PORT), 5000);
         socket.setSoTimeout(10000);
         socket.setTcpNoDelay(true);
+        socket.setKeepAlive(true);
         SSLContext ctx = SSLContext.getInstance("TLS");
         ctx.init(null, new TrustManager[] { new X509TrustManager() {
             public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
@@ -112,7 +114,7 @@ final class Link implements Closeable {
             String salt = randomId();
             send(hash((pin + salt + code).getBytes(StandardCharsets.US_ASCII)));
             out.flush();
-            socket.setSoTimeout(125000);
+            tls.setSoTimeout(125000);
             events.code(code);
             String typed = receive();
             if (!MessageDigest.isEqual(code.getBytes(StandardCharsets.US_ASCII),
@@ -122,13 +124,13 @@ final class Link implements Closeable {
             send(salt); send(secret);
         }
         out.flush();
-        socket.setSoTimeout(60000);
+        tls.setSoTimeout(60000);
         String status = receive();
         if ("GONE".equals(status)) { events.forgotten(); return; }
         if (!"OK".equals(status)) throw new IOException("连接请求已失效");
         events.connected(secret);
         while (true) {
-            waitingSince = android.os.SystemClock.elapsedRealtime();
+            waitingSince = android.os.SystemClock.uptimeMillis();
             String op = receive();
             waitingSince = 0;
             if ("FORGET".equals(op)) { events.forgotten(); return; }
