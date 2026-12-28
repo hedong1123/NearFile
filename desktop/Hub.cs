@@ -107,9 +107,12 @@ sealed class Hub : IDisposable
             tls.ReadTimeout = tls.WriteTimeout = 10000;
             tls.AuthenticateAsServer(cert);
             var wire = new Wire(tls);
-            if (wire.Read() != Version) return;
+            string hello = wire.Read();
+            if (hello != Version && hello != "NearFile/2") return;
             id = wire.Read();
             string name = wire.Read(), token = wire.Read();
+            string shares = hello == Version ? "F" : wire.Read();
+            if (shares is not ("FA" or "A" or "F")) return;
             if (!IsId(id) || name.Length is < 1 or > 80 || name.Any(char.IsControl)) return;
             if (token == "")
             {
@@ -144,7 +147,7 @@ sealed class Hub : IDisposable
                     return;
                 }
                 if (online.Remove(id, out var old)) old.Close();
-                online[id] = session = new Session(tcp, wire);
+                online[id] = session = new Session(tcp, wire, shares);
             }
             wire.Send("OK");
             tls.ReadTimeout = tls.WriteTimeout = 60000;
@@ -197,8 +200,10 @@ sealed class Hub : IDisposable
 }
 
 // One ordered stream per phone. Heartbeats must never interleave with file bytes.
-sealed class Session(TcpClient tcp, Wire wire)
+sealed class Session(TcpClient tcp, Wire wire, string shares)
 {
+    public bool HasFiles => shares.Contains('F');
+    public bool HasAlbum => shares.Contains('A');
     readonly BlockingCollection<Action> jobs = new();
     volatile bool closed;
     public Task<T> Run<T>(Func<Wire, T> action)

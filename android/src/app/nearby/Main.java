@@ -75,6 +75,28 @@ public final class Main extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 3);
     }
+    private void enableAlbum() {
+        if (service == null) return;
+        if (!Gallery.available(this)) {
+            toast("未授权相册，请在系统应用权限中允许访问照片和视频");
+            return;
+        }
+        service.setAlbum(true);
+        start();
+    }
+    private void chooseAlbum() {
+        if (Gallery.available(this) && !Gallery.limited(this)) enableAlbum();
+        else requestPermissions(Gallery.permissions(), 4);
+    }
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == 4 && results.length > 0) enableAlbum();
+    }
+    protected void onResume() {
+        super.onResume();
+        if (service != null && service.album && !Gallery.available(this)) service.setAlbum(false);
+    }
+    private void gap(LinearLayout parent) { parent.addView(new View(this), dp(8), 1); }
     private void pick() {
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
@@ -106,18 +128,46 @@ public final class Main extends Activity {
         text(heading, s.sharing ? "●  正在共享" : "○  未共享", 13, s.sharing ? 0xff15845a : MUTED, false);
         text(page, Build.MODEL + "   /   Android " + Build.VERSION.RELEASE, 14, MUTED, false);
         LinearLayout share = panel();
-        text(share, "共享文件夹", 16, INK, true);
+        text(share, "文件夹", 16, INK, true);
         boolean empty = s.folder.isEmpty();
         text(share, empty ? "选择一个文件夹，允许已配对的电脑查看和写入其中的文件。" :
             DocumentsContract.getTreeDocumentId(Uri.parse(s.folder)), 14, MUTED, false);
         LinearLayout actions = row(share, true, 12);
-        if (empty) button(actions, "选择文件夹", true, this::pick);
+        button(actions, empty ? "选择文件夹" : "更换目录", empty && !s.album, this::pick);
+        if (!empty) {
+            gap(actions);
+            button(actions, "取消授权", false, () -> {
+                String old = s.folder;
+                s.setFolder("");
+                if (!s.album) s.pause();
+                else if (s.sharing) start();
+                try { getContentResolver().releasePersistableUriPermission(Uri.parse(old),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); }
+                catch (SecurityException ignored) {}
+            });
+        }
+        LinearLayout gallery = panel();
+        text(gallery, "相册", 16, INK, true);
+        text(gallery, s.album ? (Gallery.limited(this) ? "已授权部分照片或视频" : "已授权照片和视频") :
+            "开启后，已配对的电脑可以浏览、下载和导入照片与视频。", 14, MUTED, false);
+        LinearLayout controls = row(gallery, true, 12);
+        if (!s.album) button(controls, "共享相册", true, this::chooseAlbum);
         else {
-            button(actions, s.sharing ? "停止共享" : "开始共享", true, () -> {
+            button(controls, "关闭相册", false, () -> {
+                s.setAlbum(false);
+                if (s.sharing) start();
+            });
+            if (Gallery.limited(this)) {
+                gap(controls);
+                button(controls, "重新选择", false, this::chooseAlbum);
+            }
+        }
+        if (!empty || s.album) {
+            LinearLayout bar = row(page, true, 16);
+            button(bar, s.sharing ? "停止共享" : "开始共享", !s.sharing, () -> {
                 if (s.sharing) s.pause(); else start();
             });
-            View gap = new View(this); actions.addView(gap, dp(8), 1);
-            button(actions, "更换目录", false, this::pick);
+            grow(bar.getChildAt(0));
         }
         for (Sharing.Computer c : s.devices.values()) {
             if (c.code.isEmpty()) continue;
@@ -146,13 +196,13 @@ public final class Main extends Activity {
                 item.setBackgroundResource(android.R.drawable.list_selector_background);
                 item.setOnClickListener(v -> {
                     if (paired) details(c);
-                    else if (empty) pick();
+                    else if (empty && !s.album) toast("请先选择文件夹或共享相册");
                     else if (!s.sharing) toast("请先开始共享");
                     else s.connect(c);
                 });
             }
-            if (!paired && count == 0) {
-                text(row(page, false, 28), "正在查找附近的电脑…", 17, INK, true);
+            if (!paired && count == 0 && s.devices.isEmpty()) {
+                text(row(page, false, 28), s.searching ? "正在查找附近的电脑…" : "暂未发现附近的电脑", 17, INK, true);
                 text(page, "让手机和电脑连接同一局域网，并打开 Windows 版近传。", 14, MUTED, false);
             }
         }

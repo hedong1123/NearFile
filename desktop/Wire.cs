@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Windows.Media.Imaging;
+using System.ComponentModel;
 
 namespace NearFile;
 
@@ -16,6 +18,25 @@ record Item(string Name, bool IsDirectory, long Size, long Time)
         >= 1024 => $"{bytes / 1024d:0.#} KB",
         _ => $"{bytes} B"
     };
+}
+
+record MediaItem(string Key, string FileName, string Album, long Length, long Taken, long Duration)
+    : Item(FileName, false, Length, Taken), INotifyPropertyChanged
+{
+    public bool Video => Key.StartsWith('v');
+    public string Badge => Video ? "▶  " + (Duration > 0 ?
+        $"{Duration / 60000}:{Duration / 1000 % 60:00}" : "视频") : "";
+    public string Info => $"{Name}\n{Album}  ·  {SizeLabel}\n{Date}";
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public BitmapSource? Thumbnail { get; private set; }
+    public void SetImage(BitmapSource image)
+    {
+        Thumbnail = image;
+        PropertyChanged?.Invoke(this, new(nameof(Thumbnail)));
+    }
+    // The thumbnail changes as the gallery loads. Keep list selection and hashing stable.
+    public virtual bool Equals(MediaItem? other) => Key == other?.Key;
+    public override int GetHashCode() => Key.GetHashCode();
 }
 
 sealed class Wire(Stream stream)
@@ -69,7 +90,32 @@ sealed class Wire(Stream stream)
         }
         return result.OrderByDescending(f => f.IsDirectory).ThenBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
-    public void Upload(string source, string parent, Action<string, long> progress)
+    public List<MediaItem> Gallery()
+    {
+        Send("GALLERY"); Check();
+        int n = Int();
+        if (n is < 0 or > 200000) throw new InvalidDataException("相册项目过多");
+        var result = new List<MediaItem>(n);
+        for (int i = 0; i < n; i++)
+        {
+            string key = Read();
+            if (key.Length is < 2 or > 21 || key[0] is not ('v' or 'i') ||
+                !long.TryParse(key.AsSpan(1), out _)) throw new InvalidDataException("媒体编号无效");
+            result.Add(new(key, Name(Read()), Read(), Long(), Long(), Long()));
+        }
+        return result.OrderByDescending(f => f.Time).ToList();
+    }
+    public byte[] Preview(MediaItem item, bool large)
+    {
+        Send(large ? "PREVIEW" : "THUMB"); Send(item.Key); Check();
+        int size = Int();
+        if (size is < 1 or > 16777216) throw new InvalidDataException("无效的预览数据");
+        var bytes = new byte[size];
+        stream.ReadExactly(bytes);
+        return bytes;
+    }
+
+    public void Upload(string source, string parent, Action<string, long> progress, bool album = false)
     {
         var flags = File.GetAttributes(source);
         if (flags.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("不支持符号链接或联接点");
@@ -77,6 +123,7 @@ sealed class Wire(Stream stream)
         progress(name, 0);
         if (flags.HasFlag(FileAttributes.Directory))
         {
+            if (album) throw new RemoteError("请直接选择照片或视频文件。");
             Send("MKDIR"); Send(parent); Send(Name(name)); Check();
             string sub = Join(parent, Read());
             foreach (var child in Directory.EnumerateFileSystemEntries(source))
@@ -84,10 +131,13 @@ sealed class Wire(Stream stream)
             return;
         }
         using var file = File.OpenRead(source);
-        Send("PUT"); Send(parent); Send(Name(name));
+        Send(album ? "IMPORT" : "PUT");
+        if (!album) Send(parent);
+        Send(Name(name));
         long left = file.Length;
         BinaryPrimitives.WriteInt64BigEndian(buffer, left);
         stream.Write(buffer, 0, 8);
+        if (album) Check();
         while (left > 0)
         {
             int n = (int)Math.Min(left, buffer.Length);
@@ -96,7 +146,8 @@ sealed class Wire(Stream stream)
             left -= n;
             progress(name, n);
         }
-        Check(); Name(Read());
+        Check();
+        if (!album) Name(Read());
     }
 
     // The phone is an untrusted source of filenames, even after pairing.
@@ -125,7 +176,9 @@ sealed class Wire(Stream stream)
         }
         else
         {
-            Send("GET"); Send(remote); Check();
+            if (item is MediaItem media) { Send("MEDIA"); Send(media.Key); }
+            else { Send("GET"); Send(remote); }
+            Check();
             using (var dest = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 int count;

@@ -66,8 +66,17 @@ final class Link implements Closeable {
         return new String(b, StandardCharsets.UTF_8);
     }
 
+    static void copy(InputStream source, OutputStream dest, long length) throws IOException {
+        byte[] buf = new byte[131072];
+        while (length > 0) {
+            int count = source.read(buf, 0, (int)Math.min(length, buf.length));
+            if (count < 0) throw new EOFException();
+            dest.write(buf, 0, count); length -= count;
+        }
+    }
+
     void run(String host, String pin, String id, String name, String secret,
-             Storage storage, Events events) throws Exception {
+             Storage storage, Gallery gallery, Events events) throws Exception {
         socket.connect(new InetSocketAddress(host, PORT), 5000);
         socket.setSoTimeout(10000);
         socket.setTcpNoDelay(true);
@@ -88,7 +97,8 @@ final class Link implements Closeable {
         tls.startHandshake();
         in = new DataInputStream(new BufferedInputStream(tls.getInputStream(), 65536));
         out = new DataOutputStream(new BufferedOutputStream(tls.getOutputStream(), 65536));
-        send(VERSION); send(id); send(name); send(secret);
+        send(gallery == null ? VERSION : "NearFile/2"); send(id); send(name); send(secret);
+        if (gallery != null) send(storage == null ? "A" : "FA");
         if (secret.isEmpty()) {
             String code = String.format(Locale.ROOT, "%06d", RNG.nextInt(1000000));
             String salt = randomId();
@@ -113,7 +123,34 @@ final class Link implements Closeable {
             String op = receive();
             if ("FORGET".equals(op)) { events.forgotten(); return; }
             if ("PING".equals(op)) send("OK");
-            else if ("LIST".equals(op)) {
+            else if (gallery != null && "GALLERY".equals(op)) {
+                List<Gallery.Media> media;
+                try { media = gallery.list(); }
+                catch (Exception e) { error(e); continue; }
+                send("OK"); out.writeInt(media.size());
+                for (Gallery.Media m : media) {
+                    send(m.key); send(m.name); send(m.album);
+                    out.writeLong(m.size); out.writeLong(m.time); out.writeLong(m.duration);
+                }
+            } else if (gallery != null && ("THUMB".equals(op) || "PREVIEW".equals(op))) {
+                String key = receive();
+                byte[] image;
+                try { image = gallery.preview(key, "PREVIEW".equals(op)); }
+                catch (Exception e) { error(e); continue; }
+                send("OK"); out.writeInt(image.length); out.write(image);
+            } else if (gallery != null && "IMPORT".equals(op)) {
+                String filename = receive(), type;
+                long length = in.readLong();
+                try {
+                    if (length <= 0) throw new IOException("媒体文件为空");
+                    type = gallery.mime(filename);
+                } catch (Exception e) { error(e); continue; }
+                // Complete the preflight before the PC starts sending bytes.
+                send("OK"); out.flush();
+                try { gallery.insert(filename, type, in, length); }
+                catch (Exception e) { error(e); throw e; }
+                send("OK");
+            } else if (storage != null && "LIST".equals(op)) {
                 String path = receive();
                 List<Entry> files;
                 try { files = storage.list(path); }
@@ -122,10 +159,10 @@ final class Link implements Closeable {
                 for (Entry f : files) {
                     send(f.name); out.writeBoolean(f.dir); out.writeLong(f.size); out.writeLong(f.time);
                 }
-            } else if ("GET".equals(op)) {
+            } else if ((storage != null && "GET".equals(op)) || (gallery != null && "MEDIA".equals(op))) {
                 String path = receive();
                 InputStream stream;
-                try { stream = Objects.requireNonNull(storage.read(path)); }
+                try { stream = Objects.requireNonNull("MEDIA".equals(op) ? gallery.read(path) : storage.read(path)); }
                 catch (Exception e) { error(e); continue; }
                 try (InputStream file = stream) {
                     send("OK");
@@ -135,7 +172,7 @@ final class Link implements Closeable {
                     }
                 }
                 out.writeInt(0);
-            } else if ("MKDIR".equals(op) || "PUT".equals(op)) {
+            } else if (storage != null && ("MKDIR".equals(op) || "PUT".equals(op))) {
                 String parent = receive(), filename = receive();
                 String actual;
                 if ("PUT".equals(op)) {
@@ -155,8 +192,7 @@ final class Link implements Closeable {
     }
 
     private void error(Exception e) throws IOException {
-        send("手机无法完成操作，请检查共享目录权限和剩余空间。 " +
-             (e.getMessage() == null ? "" : e.getMessage()));
+        send("手机无法完成操作。 " + (e.getMessage() == null ? "请检查授权和剩余空间。" : e.getMessage()));
         out.flush();
     }
     public void close() {

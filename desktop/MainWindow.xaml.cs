@@ -110,11 +110,12 @@ public partial class MainWindow : Window
         if (current == session) return;
         current = session;
         folder = "";
+        ResetGallery();
         Files.ItemsSource = null;
         if (session != null)
         {
             DeviceTitle.Text = active!.Name;
-            if (!busy) _ = Navigate("");
+            if (!busy) ResumeBrowser(session);
         }
     }
 
@@ -199,6 +200,7 @@ public partial class MainWindow : Window
             folder = target;
             Breadcrumbs();
             Files.ItemsSource = list;
+            Empty.Text = "文件夹为空，将文件拖到这里";
             Empty.Visibility = Show(list.Count == 0);
             if (list.Count > 0) Files.ScrollIntoView(list[0]);
             Count();
@@ -209,20 +211,21 @@ public partial class MainWindow : Window
     void Ready(Session session)
     {
         busy = false;
-        if (current != null && current != session) _ = Navigate("");
+        if (current != null && current != session) ResumeBrowser(current);
     }
-    void Count() => Status.Text = Files.SelectedItems.Count == 0 ?
+    void Count() => Status.Text = Active.SelectedItems.Count == 0 ?
+        albumMode ? $"{filtered.Count} 项　 ·　双击预览，拖入照片或视频可导入手机相册" :
         $"{Files.Items.Count} 个项目　 ·　拖入文件上传，或将选中项拖到资源管理器" :
-        $"已选 {Files.SelectedItems.Count} 项　 ·　Ctrl+C 复制到电脑　　Ctrl+V 上传到当前目录";
+        $"已选 {Active.SelectedItems.Count} 项　 ·　Ctrl+C 复制到电脑　　Ctrl+V " +
+            (albumMode ? "导入相册" : "上传到当前目录");
     void Selection(object sender, SelectionChangedEventArgs e) { if (!busy) Count(); }
-    void Reload(object sender, RoutedEventArgs e) => _ = Navigate(folder);
+    void Reload(object sender, RoutedEventArgs e) => Browse(albumMode);
     void Up(object sender, RoutedEventArgs e) => _ = Navigate(folder.Contains('/') ? folder[..folder.LastIndexOf('/')] : "");
     ListBoxItem? Row(object source) => source is DependencyObject obj ?
-        ItemsControl.ContainerFromElement(Files, obj) as ListBoxItem : null;
+        ItemsControl.ContainerFromElement(Active, obj) as ListBoxItem : null;
     void Open(object sender, MouseButtonEventArgs e)
     {
-        if (Row(e.OriginalSource)?.DataContext is Item { IsDirectory: true } item)
-            _ = Navigate(Wire.Join(folder, item.Name));
+        if (e.ChangedButton == MouseButton.Left && Row(e.OriginalSource)?.DataContext is Item item) OpenItem(item);
     }
 
     void OnKey(object sender, KeyEventArgs e)
@@ -246,13 +249,12 @@ public partial class MainWindow : Window
                 }
                 catch (Exception ex) { Status.Text = ex.Message; }
             }
-            else if (e.Key == Key.A) Files.SelectAll();
+            else if (e.Key == Key.A) Active.SelectAll();
             else return;
         }
         else if (e.Key == Key.F5) Reload(sender, e);
-        else if (e.Key == Key.Back) Up(sender, e);
-        else if (e.Key == Key.Enter && Files.SelectedItem is Item { IsDirectory: true } item)
-            _ = Navigate(Wire.Join(folder, item.Name));
+        else if (e.Key == Key.Back && !albumMode) Up(sender, e);
+        else if (e.Key == Key.Enter && Active.SelectedItem is Item item) OpenItem(item);
         else return;
         e.Handled = true;
     }
@@ -260,6 +262,7 @@ public partial class MainWindow : Window
     {
         if (busy) return;
         var dlg = new OpenFileDialog { Multiselect = true, Title = "上传到手机" };
+        if (albumMode) { dlg.Title = "导入手机相册"; dlg.Filter = MediaFilter; }
         if (dlg.ShowDialog(this) == true) Send(dlg.FileNames, folder);
     }
     void LeaveFiles(object sender, DragEventArgs e)
@@ -296,11 +299,11 @@ public partial class MainWindow : Window
         Send(paths, parent);
     }
     void BeginDrag(object sender, MouseButtonEventArgs e) =>
-        origin = Row(e.OriginalSource) != null && e.ClickCount == 1 ? e.GetPosition(Files) : null;
+        origin = Row(e.OriginalSource) != null && e.ClickCount == 1 ? e.GetPosition(Active) : null;
     void MoveDrag(object sender, MouseEventArgs e)
     {
         if (origin == null || e.LeftButton != MouseButtonState.Pressed || busy) return;
-        if ((origin.Value - e.GetPosition(Files)).Length < 6) return;
+        if ((origin.Value - e.GetPosition(Active)).Length < 6) return;
         origin = null;
         Copy(true);
     }
@@ -339,9 +342,30 @@ public partial class MainWindow : Window
     async void Send(string[] paths, string parent)
     {
         if (busy || current == null) return;
+        bool import = albumMode;
+        if (import && paths.Any(p => !SupportedMedia(p)))
+        {
+            Status.Text = "相册只接受支持的照片和视频文件，请移除文件夹或其他格式。";
+            return;
+        }
         var session = BeginTransfer();
         try
         {
+            if (import)
+            {
+                var media = await session.Run(w =>
+                {
+                    foreach (var path in paths) w.Upload(path, "", Progress, true);
+                    return w.Gallery();
+                });
+                if (session != current) return;
+                gallery = media;
+                album = gallery.Any(m => m.Album == "近传") ? "近传" : null;
+                kind = AllMedia;
+                ShowPage(0);
+                Status.Text = $"已导入手机相册 {paths.Length} 项　 ·　{Item.FormatSize(total)}";
+                return;
+            }
             var list = await session.Run(w =>
             {
                 foreach (var path in paths) w.Upload(path, parent, Progress);
@@ -362,7 +386,7 @@ public partial class MainWindow : Window
     }
     async void Copy(bool drag)
     {
-        var items = Files.SelectedItems.Cast<Item>().ToArray();
+        var items = Active.SelectedItems.Cast<Item>().ToArray();
         if (items.Length == 0 || busy || current == null) return;
         var session = BeginTransfer();
         string staging = Path.Combine(Cache, Guid.NewGuid().ToString("N"));
@@ -374,7 +398,7 @@ public partial class MainWindow : Window
             if (drag)
             {
                 var data = new DataObject(new DeferredFiles(download));
-                var result = DragDrop.DoDragDrop(Files, data, DragDropEffects.Copy);
+                var result = DragDrop.DoDragDrop(Active, data, DragDropEffects.Copy);
                 var paths = await download;
                 Status.Text = result == DragDropEffects.None ? "已取消拖放" : $"已拖出 {paths.Length} 项";
             }

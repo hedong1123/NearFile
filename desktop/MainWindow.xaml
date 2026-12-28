@@ -70,18 +70,42 @@
            <Button Style="{StaticResource Glyph}" Click="Reload" Content="&#xE72C;" ToolTip="刷新 (F5)"/>
            <Button Style="{StaticResource Glyph}" Click="Remove" Content="&#xE74D;" ToolTip="删除设备" Margin="3,0,12,0"/>
            <Button Name="Upload" Style="{StaticResource Primary}" Click="Choose" Padding="14,9">
-             <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE898;"/><TextBlock Text="上传文件" Margin="8,0,0,0" FontSize="13"/></StackPanel>
+             <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE898;"/><TextBlock Name="UploadLabel" Text="上传文件" Margin="8,0,0,0" FontSize="13"/></StackPanel>
            </Button>
          </StackPanel>
-         <TextBlock Name="DeviceTitle" FontSize="23" FontWeight="SemiBold"/>
+         <DockPanel>
+           <TextBlock Name="DeviceTitle" FontSize="22" MaxWidth="155" FontWeight="SemiBold" Margin="0,0,16,0"/>
+           <Border HorizontalAlignment="Left" VerticalAlignment="Center" Background="#F3F3F5" CornerRadius="10" Padding="3">
+             <StackPanel Orientation="Horizontal">
+               <Button Name="FilesTab" Click="SwitchTab" FontSize="13" Padding="14,5" Content="文件"/>
+               <Button Name="AlbumTab" Click="SwitchTab" FontSize="13" Padding="14,5" Content="相册"/>
+             </StackPanel>
+           </Border>
+         </DockPanel>
        </DockPanel>
-       <DockPanel DockPanel.Dock="Top" Margin="-8,0,0,13">
+       <DockPanel Name="AlbumBar" DockPanel.Dock="Top" Margin="0,0,0,10" Visibility="Collapsed">
+         <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+           <Button Name="Previous" Style="{StaticResource Glyph}" Click="ChangePage" Content="&#xE76B;" ToolTip="上一页"/>
+           <TextBlock Name="PageLabel" FontSize="12" Margin="5,0" Foreground="{StaticResource Muted}"/>
+           <Button Name="Next" Style="{StaticResource Glyph}" Click="ChangePage" Content="&#xE76C;" ToolTip="下一页"/>
+         </StackPanel>
+         <Button Name="Albums" Click="ChooseAlbum" HorizontalContentAlignment="Left" Padding="0,7,10,7" Margin="0,0,8,0">
+           <StackPanel Orientation="Horizontal"><TextBlock Name="AlbumName" MaxWidth="124" FontWeight="SemiBold"/>
+             <TextBlock Text="&#xE70D;" FontSize="10" Margin="7,0,0,0" FontFamily="Segoe MDL2 Assets"/></StackPanel>
+         </Button>
+         <StackPanel Orientation="Horizontal">
+           <Button Name="AllMedia" Content="全部" Click="Filter" Padding="11,6" FontSize="13"/>
+           <Button Name="ImagesOnly" Content="照片" Click="Filter" Padding="11,6" FontSize="13"/>
+           <Button Name="VideosOnly" Content="视频" Click="Filter" Padding="11,6" FontSize="13"/>
+         </StackPanel>
+       </DockPanel>
+       <DockPanel Name="FolderBar" DockPanel.Dock="Top" Margin="-8,0,0,13">
          <Button Name="Back" Style="{StaticResource Glyph}" Click="Up" Content="&#xE74A;" ToolTip="上一级 (Backspace)"/>
          <ScrollViewer Name="Trail" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
            <StackPanel Name="Crumbs" Orientation="Horizontal"/>
          </ScrollViewer>
        </DockPanel>
-       <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,1" Padding="12,10,30,10">
+       <Border Name="Columns" DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,1" Padding="12,10,30,10">
          <Grid TextElement.Foreground="{StaticResource Muted}" TextElement.FontSize="12">
            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="150"/><ColumnDefinition Width="86"/></Grid.ColumnDefinitions>
            <TextBlock Text="名称"/><TextBlock Grid.Column="1" Text="修改时间"/><TextBlock Grid.Column="2" Text="大小" HorizontalAlignment="Right"/>
@@ -122,6 +146,47 @@
                <TextBlock Grid.Column="2" Text="{Binding Date}" Foreground="{StaticResource Muted}" FontSize="13"/>
                <TextBlock Grid.Column="3" Text="{Binding SizeLabel}" HorizontalAlignment="Right" Foreground="{StaticResource Muted}" FontSize="13"/>
              </Grid>
+           </DataTemplate></ListBox.ItemTemplate>
+         </ListBox>
+         <ListBox Name="Media" Visibility="Collapsed" SelectionMode="Extended" Background="Transparent" BorderThickness="0"
+             ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+             ScrollViewer.CanContentScroll="False" MouseDoubleClick="Open" PreviewMouseLeftButtonDown="BeginDrag"
+             PreviewMouseMove="MoveDrag" SelectionChanged="Selection" FocusVisualStyle="{x:Null}">
+           <ListBox.ItemsPanel>
+             <ItemsPanelTemplate><WrapPanel SizeChanged="ResizeTiles" ItemWidth="146"/></ItemsPanelTemplate>
+           </ListBox.ItemsPanel>
+           <ListBox.ItemContainerStyle>
+             <Style TargetType="ListBoxItem">
+               <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+                 <Border Name="Tile" CornerRadius="11" Margin="2" Padding="4" BorderThickness="2" BorderBrush="Transparent" Background="Transparent">
+                   <ContentPresenter/>
+                 </Border>
+                 <ControlTemplate.Triggers>
+                   <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="#F0F0F2"/></Trigger>
+                   <Trigger Property="IsSelected" Value="True">
+                     <Setter TargetName="Tile" Property="Background" Value="#E9EFF9"/>
+                     <Setter TargetName="Tile" Property="BorderBrush" Value="#6384C1"/>
+                   </Trigger>
+                 </ControlTemplate.Triggers>
+               </ControlTemplate></Setter.Value></Setter>
+             </Style>
+           </ListBox.ItemContainerStyle>
+           <ListBox.ItemTemplate><DataTemplate>
+             <StackPanel ToolTip="{Binding Info}">
+               <Grid Height="119">
+                 <Border CornerRadius="7" Background="#F3F4F6">
+                   <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEB9F;" FontSize="24" Foreground="#A1A7AF" HorizontalAlignment="Center"/>
+                 </Border>
+                 <Border CornerRadius="7"><Border.Background><ImageBrush ImageSource="{Binding Thumbnail}" Stretch="UniformToFill"/></Border.Background></Border>
+                 <Border CornerRadius="5" VerticalAlignment="Bottom" HorizontalAlignment="Right" Background="#BB161719" Margin="6" Padding="6,3">
+                   <Border.Style><Style TargetType="Border"><Style.Triggers><DataTrigger Binding="{Binding Video}" Value="False">
+                     <Setter Property="Visibility" Value="Collapsed"/>
+                   </DataTrigger></Style.Triggers></Style></Border.Style>
+                   <TextBlock Text="{Binding Badge}" Foreground="White" FontSize="11"/>
+                 </Border>
+               </Grid>
+               <TextBlock Text="{Binding Name}" FontSize="12" Margin="1,6,1,1" HorizontalAlignment="Stretch"/>
+             </StackPanel>
            </DataTemplate></ListBox.ItemTemplate>
          </ListBox>
          <TextBlock Name="Empty" Text="文件夹为空，将文件拖到这里" HorizontalAlignment="Center" Foreground="{StaticResource Muted}" IsHitTestVisible="False"/>

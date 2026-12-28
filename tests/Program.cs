@@ -48,7 +48,7 @@ try
     }
     Console.WriteLine("Windows path tests passed.");
     await PairTests.Run(work);
-    if (!args.Contains("--phone")) return;
+    if (!args.Contains("--phone") && !args.Contains("--album")) return;
     var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NearFile");
     using var hub = new Hub(dir);
     hub.Start();
@@ -69,6 +69,42 @@ try
     var phone = hub.Phones.Single(p => hub.Find(p.Id) != null);
     var session = hub.Find(phone.Id)!;
     Console.WriteLine("Connected: " + phone.Name);
+    if (args.Contains("--album"))
+    {
+        if (!session.HasAlbum) throw new Exception("Enable album sharing first");
+        await session.Run(w =>
+        {
+            var media = w.Gallery();
+            foreach (string file in new[] { "NearFile-Test-Grid.jpg", "NearFile-Test-Clip.mp4" })
+            {
+                string source = Path.Combine(".tools", "albumTest", file);
+                byte[] hash = SHA256.HashData(File.ReadAllBytes(source));
+                var item = media.Single(m => m.Name == file && m.Album == "NearFile-Samples");
+                if (item.Video != file.EndsWith(".mp4") || (item.Video && item.Duration < 2500))
+                    throw new Exception("Media type or duration mismatch");
+                foreach (bool large in new[] { false, true })
+                {
+                    using var image = new MemoryStream(w.Preview(item, large));
+                    var jpeg = new System.Windows.Media.Imaging.JpegBitmapDecoder(image,
+                        System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                    if (jpeg.Frames[0].PixelWidth == 0) throw new Exception("Thumbnail failed");
+                }
+                var path = w.Download("", item, work, (_, _) => {});
+                if (!SHA256.HashData(File.ReadAllBytes(path)).SequenceEqual(hash)) throw new Exception("Source mismatch");
+                string name = "NearFile-Roundtrip-" + Guid.NewGuid().ToString("N")[..8] + Path.GetExtension(file);
+                string upload = Path.Combine(work, name);
+                File.Copy(source, upload);
+                w.Upload(upload, "", (_, _) => {}, true);
+                Console.WriteLine("Imported " + name);
+                var result = w.Gallery().Single(m => m.Name == name);
+                string copy = w.Download("", result, work, (_, _) => {});
+                if (!SHA256.HashData(File.ReadAllBytes(copy)).SequenceEqual(hash)) throw new Exception("Roundtrip mismatch");
+                Console.WriteLine($"Preview, download, import and SHA256 verified: {file}");
+            }
+            return true;
+        });
+        return;
+    }
     await session.Run(w =>
     {
         Console.WriteLine($"Directory listing OK. Items: {w.List("").Count}");

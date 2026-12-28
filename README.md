@@ -5,9 +5,19 @@ Windows x64 与 Android 8.0 及以上设备之间的局域网文件工具。由�
 ## 开始使用
 
 1. 解压 `dist/NearFile-win-x64.zip`，打开 `NearFile/NearFile.exe`。请保留旁边的 DLL、配置文件和 runtime 文件夹。
-2. 在手机上安装 `dist/NearFile.apk`。打开「近传」，选择手机本地的共享文件夹并允许读写。建议先建一个空目录。所有已配对电脑在共享期间都能访问该目录及其子目录。
+2. 在手机上安装 `dist/NearFile.apk`。打开「近传」，选择手机本地的共享文件夹，或点击「共享相册」。可以同时开启两项。所有已配对电脑在共享期间都能访问你启用的内容。
 3. 手机和电脑连入同一局域网。手机点「附近的电脑」中的电脑，电脑点「添加设备」，核对设备名和地址，输入手机上的 6 位验证码。验证码有效期两分钟，输错后请从手机重新发起。
-4. 下次打开电脑端时，已配对且正在共享的手机会自动回连。手机端可以「停止共享」，重启手机或服务退出后需重新「开始共享」。更换共享目录会中断当前传输。
+4. 下次打开电脑端时，已配对且正在共享的手机会自动回连。手机端可以「停止共享」，重启手机或服务退出后需重新「开始共享」。更换共享目录或开关相册会重新连接，请等当前传输结束再操作。
+
+手机上已有配对或已发现的电脑时，不再显示搜索提示。列表为空时，约 9 秒后提示「暂未发现附近的电脑」，后台仍会继续发现设备。
+
+## 相册
+
+- 两端请同时更新到支持相册的版本，原有配对可保留。手机「共享相册」默认关闭。Android 14 及以上可以只授权选中的照片和视频，在「重新选择」中调整。点击「关闭相册」会停止相册共享，系统授权可在手机设置中撤销。如果共享文件夹本身包含照片或视频，该目录仍按文件夹权限开放。
+- Windows 端点击设备名称旁的「相册」。从「全部相册」选一个相册，或按「全部 / 照片 / 视频」筛选。相册来自 Android 本机媒体库，同名相册会合并，按拍摄时间或修改时间倒序排列。每页最多 40 项，Ctrl+A 选中当前页，F5 刷新。暂不支持超过 20 万项的媒体库。
+- 双击或按 Enter 放大照片、播放视频，Esc 关闭，空格播放或暂停。预览图由手机生成，视频先下载到临时目录，再通过 Windows 解码播放。系统缺少解码器时仍可复制文件。
+- 从相册多选并拖出，或按 Ctrl+C 等待复制完成，在资源管理器中按 Ctrl+V。传输使用 Android 返回的媒体文件，不使用缩略图。系统可能按权限隐去位置等元数据。
+- 从资源管理器拖入或粘贴图片和视频文件，也可以点「导入相册」。Android 10 及以上统一写入 `DCIM/近传/`，即使当前筛选了其他相册也会写入此处。更早系统使用默认媒体目录。相册不接收文件夹，传整个目录可使用「文件」页。
 
 ## 文件操作
 
@@ -53,4 +63,18 @@ dotnet run --project tests
 ./.tools/sdk10/dotnet.exe run --project tests -- --phone
 ```
 
-源码入口为 `desktop/MainWindow.xaml`、`desktop/Hub.cs` 和 `android/src/app/nearby/Main.java`。网络协议由 `desktop/Wire.cs` 和 `android/src/app/nearby/Link.java` 实现，Android 文档访问集中在 `Tree.java`。
+真机相册测试需要 ADB、FFmpeg 和已配对的手机。在工程目录执行下列命令准备样本，手机开启「共享相册」并授权这两项。测试会在手机相册中另存两项 `NearFile-Roundtrip-*` 副本，验证缩略图、视频时长和原文件哈希。测试完成后可删除样本和副本。
+
+```powershell
+New-Item -ItemType Directory -Force .tools/albumTest
+ffmpeg -f lavfi -i testsrc2=size=640x360:rate=24 -frames:v 1 -q:v 2 .tools/albumTest/NearFile-Test-Grid.jpg
+ffmpeg -f lavfi -i testsrc2=size=640x360:rate=24 -t 3 -pix_fmt yuv420p -c:v libx264 .tools/albumTest/NearFile-Test-Clip.mp4
+adb shell mkdir -p /sdcard/DCIM/NearFile-Samples
+foreach ($file in Get-ChildItem .tools/albumTest -Filter 'NearFile-Test-*') {
+    adb push $file.FullName /sdcard/DCIM/NearFile-Samples/
+    adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///sdcard/DCIM/NearFile-Samples/$($file.Name)"
+}
+./.tools/sdk10/dotnet.exe run --project tests -- --album
+```
+
+源码入口为 `desktop/MainWindow.xaml`、`desktop/Hub.cs` 和 `android/src/app/nearby/Main.java`。网络协议由 `desktop/Wire.cs` 和 `android/src/app/nearby/Link.java` 实现，Android 文档与相册访问分别集中在 `Tree.java` 和 `Gallery.java`。

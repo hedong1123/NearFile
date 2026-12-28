@@ -84,12 +84,7 @@ final class Tree implements Link.Storage {
         Uri uri = create(parent, name, mime == null ? "application/octet-stream" : mime);
         try {
             try (OutputStream dest = Objects.requireNonNull(resolver.openOutputStream(uri, "w"))) {
-                byte[] buf = new byte[131072];
-                while (length > 0) {
-                    int count = source.read(buf, 0, (int)Math.min(length, buf.length));
-                    if (count < 0) throw new EOFException();
-                    dest.write(buf, 0, count); length -= count;
-                }
+                Link.copy(source, dest, length);
             }
             return displayName(uri);
         } catch (Exception failure) {

@@ -23,13 +23,15 @@ public final class Sharing extends Service {
     private String id;
     Runnable changed;
     String folder;
-    boolean sharing;
+    boolean sharing, album, searching = true;
 
     public final class Local extends Binder { Sharing get() { return Sharing.this; } }
     public IBinder onBind(Intent intent) { return new Local(); }
     public void onCreate() {
         prefs = getSharedPreferences("peers", MODE_PRIVATE);
         folder = prefs.getString("folder", "");
+        album = prefs.getBoolean("album", false) && Gallery.available(this);
+        ui.postDelayed(() -> { searching = false; if (devices.isEmpty()) refresh(); }, 9000);
         id = prefs.getString("id", Link.randomId());
         prefs.edit().putString("id", id).apply();
         for (String pin : prefs.getAll().keySet()) {
@@ -49,7 +51,8 @@ public final class Sharing extends Service {
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, Sharing.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
         startForeground(11, new Notification.Builder(this, "share")
             .setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle("近传 · 正在共享")
-            .setContentText("已配对的电脑可访问共享目录").setOngoing(true).setContentIntent(home)
+            .setContentText("已配对的电脑可访问" + (folder.isEmpty() ? "相册" : album ? "文件夹和相册" : "共享文件夹"))
+            .setOngoing(true).setContentIntent(home)
             .addAction(new Notification.Action.Builder(null, "停止共享", stop).build()).build());
         sharing = true;
         for (Computer c : devices.values()) if (c.saved() && recent(c)) connect(c);
@@ -67,6 +70,13 @@ public final class Sharing extends Service {
         for (Computer c : devices.values()) disconnect(c);
         prefs.edit().putString("folder", value).apply();
         folder = value; refresh();
+    }
+    void setAlbum(boolean value) {
+        for (Computer c : devices.values()) disconnect(c);
+        album = value && Gallery.available(this);
+        prefs.edit().putBoolean("album", album).apply();
+        if (!album && folder.isEmpty()) pause();
+        else refresh();
     }
     void refresh() { if (changed != null) changed.run(); }
     static boolean recent(Computer c) { return SystemClock.elapsedRealtime() - c.seen < 10000 && c.seen > 0; }
@@ -114,14 +124,16 @@ public final class Sharing extends Service {
         else if (update) refresh();
     }
     void connect(Computer c) {
-        if (c.link != null || folder.isEmpty() || !sharing) return;
+        if (c.link != null || (folder.isEmpty() && !album) || !sharing) return;
         Link link = new Link();
         c.link = link; c.error = ""; refresh();
         String host = c.ip, token = c.token;
-        Tree tree = new Tree(getContentResolver(), folder);
+        Tree tree = folder.isEmpty() ? null : new Tree(getContentResolver(), folder);
+        Gallery gallery = album && Gallery.available(this) ? new Gallery(this) : null;
+        if (tree == null && gallery == null) { disconnect(c); return; }
         new Thread(() -> {
             try (Link client = link) {
-                client.run(host, c.pin, id, Build.MODEL, token, tree, new Link.Events() {
+                client.run(host, c.pin, id, Build.MODEL, token, tree, gallery, new Link.Events() {
                     public void code(String value) {
                         ui.post(() -> { if (c.link == link) { c.code = value; refresh(); } });
                     }
@@ -159,6 +171,7 @@ public final class Sharing extends Service {
     public void onDestroy() {
         stopped = true;
         if (udp != null) udp.close();
+        ui.removeCallbacksAndMessages(null);
         for (Computer c : devices.values()) disconnect(c);
         super.onDestroy();
     }
