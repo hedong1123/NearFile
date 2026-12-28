@@ -14,6 +14,14 @@ final class Link implements Closeable {
     static final String VERSION = "NearFile/1";
     private static final SecureRandom RNG = new SecureRandom();
     private final Socket socket = new Socket();
+    private volatile long waitingSince;
+
+    // The PC sends a heartbeat every five seconds while idle. Do not time out
+    // active transfers or slow document providers just because discovery stopped.
+    boolean missedHeartbeats(long now) {
+        long start = waitingSince;
+        return start > 0 && now - start >= 15000;
+    }
     private DataInputStream in;
     private DataOutputStream out;
     private final byte[] buffer = new byte[128 * 1024];
@@ -120,7 +128,9 @@ final class Link implements Closeable {
         if (!"OK".equals(status)) throw new IOException("连接请求已失效");
         events.connected(secret);
         while (true) {
+            waitingSince = android.os.SystemClock.elapsedRealtime();
             String op = receive();
+            waitingSince = 0;
             if ("FORGET".equals(op)) { events.forgotten(); return; }
             if ("PING".equals(op)) send("OK");
             else if (gallery != null && "GALLERY".equals(op)) {

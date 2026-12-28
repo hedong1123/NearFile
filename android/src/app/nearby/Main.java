@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.DocumentsContract;
 import android.view.*;
+import android.view.animation.*;
 import android.widget.*;
 
 public final class Main extends Activity {
@@ -120,6 +121,29 @@ public final class Main extends Activity {
     }
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
+    private void computerHeading(Sharing s) {
+        LinearLayout title = row(page, true, 16);
+        grow(text(title, "我的电脑", 18, INK, true));
+        if (s.refreshing) text(title, "刷新中…", 13, MUTED, false);
+        ImageButton scan = new ImageButton(this);
+        scan.setImageResource(android.R.drawable.ic_popup_sync);
+        scan.setColorFilter(s.refreshing ? MUTED : INK);
+        scan.setBackgroundResource(android.R.drawable.list_selector_background);
+        scan.setContentDescription("刷新电脑列表并搜索附近的电脑");
+        scan.setTooltipText("刷新电脑列表");
+        scan.setEnabled(!s.refreshing);
+        scan.setOnClickListener(v -> s.scanNow());
+        title.addView(scan, dp(48), dp(48));
+        if (s.refreshing) {
+            RotateAnimation rotate = new RotateAnimation(0, 360, Animation.RELATIVE_TO_SELF, 0.5f,
+                Animation.RELATIVE_TO_SELF, 0.5f);
+            rotate.setDuration(900);
+            rotate.setInterpolator(new LinearInterpolator());
+            rotate.setRepeatCount(Animation.INFINITE);
+            scan.startAnimation(rotate);
+        }
+    }
+
     private void render() {
         Sharing s = service;
         page.removeAllViews();
@@ -177,12 +201,13 @@ public final class Main extends Activity {
             text(code, "请在电脑上点击「添加设备」，两分钟内输入验证码。仅向你信任的电脑提供。", 14, MUTED, false);
             button(row(code, true, 10), "取消配对", false, () -> { s.disconnect(c); render(); });
         }
+        computerHeading(s);
         for (boolean paired : new boolean[]{true, false}) {
             int count = 0;
             for (Sharing.Computer c : s.devices.values()) {
-                if (c.saved() != paired || (!paired && !Sharing.recent(c) && c.link == null)) continue;
-                if (++count == 1) text(row(page, false, 28), paired ? "我的电脑" : "附近的电脑", 18, INK, true);
-                LinearLayout item = row(page, true, 8);
+                if (c.saved() != paired) continue;
+                if (++count == 1 && !paired) text(row(page, false, 12), "附近的电脑", 16, INK, true);
+                LinearLayout item = row(page, true, 0);
                 item.setPadding(0, dp(8), 0, dp(8));
                 TextView icon = text(item, "PC", 14, INK, true);
                 icon.setGravity(Gravity.CENTER); icon.setBackground(rounded(LIGHT, 13));
@@ -190,8 +215,8 @@ public final class Main extends Activity {
                 LinearLayout labels = row(item, false, 0); grow(labels);
                 labels.setPadding(dp(14), 0, dp(8), 0);
                 text(labels, c.name, 16, INK, true);
-                text(labels, !c.error.isEmpty() ? c.error : c.online ? "已连接" :
-                    c.link != null ? "正在连接…" : Sharing.recent(c) ? c.ip : "离线", 13, MUTED, false);
+                text(labels, c.status(), 13, c.online ? 0xff15845a : MUTED, false);
+                if (!paired) text(labels, c.error.isEmpty() ? c.ip : c.error, 12, MUTED, false);
                 text(item, paired ? "详情  ›" : "连接  ›", 14, INK, false);
                 item.setBackgroundResource(android.R.drawable.list_selector_background);
                 item.setOnClickListener(v -> {
@@ -201,16 +226,17 @@ public final class Main extends Activity {
                     else s.connect(c);
                 });
             }
-            if (!paired && count == 0 && s.devices.isEmpty()) {
-                text(row(page, false, 28), s.searching ? "正在查找附近的电脑…" : "暂未发现附近的电脑", 17, INK, true);
+            if (!paired && count == 0 && s.devices.isEmpty() && !s.refreshing) {
+                text(page, s.searching ? "正在查找附近的电脑…" : "暂未发现附近的电脑", 15, INK, true);
                 text(page, "让手机和电脑连接同一局域网，并打开 Windows 版近传。", 14, MUTED, false);
             }
         }
     }
     private void details(Sharing.Computer c) {
         new AlertDialog.Builder(this).setTitle(c.name)
-            .setMessage("Windows  ·  " + (c.online ? "已连接" : "未连接") + "\n" +
-                    c.ip + "\n\n设备指纹\n" + c.pin)
+            .setMessage("Windows  ·  " + c.status() +
+                    (c.ip.isEmpty() ? "" : "\n" + (c.seen == 0 && !c.online ? "上次地址  " : "") + c.ip) +
+                    "\n\n设备指纹\n" + c.pin)
             .setPositiveButton("关闭", null)
             .setNegativeButton("删除设备", (d, w) -> new AlertDialog.Builder(this)
                 .setTitle("删除这台电脑？").setMessage("将立即断开连接，之后需要重新配对。")

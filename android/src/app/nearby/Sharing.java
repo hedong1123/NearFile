@@ -8,12 +8,17 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 public final class Sharing extends Service {
+    private static final long DISCOVERY_TTL = 10000;
     static final class Computer {
-        String pin, name, ip, token = "", code = "", error = "";
+        String pin, name, advertisedName, ip, token = "", code = "", error = "";
         long seen;
         Link link;
         boolean online;
         boolean saved() { return !token.isEmpty(); }
+        String status() {
+            if (online) return "已连接";
+            return saved() && seen == 0 ? "离线" : "待连接";
+        }
     }
     final Map<String, Computer> devices = new LinkedHashMap<>();
     final Handler ui = new Handler(Looper.getMainLooper());
@@ -23,7 +28,7 @@ public final class Sharing extends Service {
     private String id;
     Runnable changed;
     String folder;
-    boolean sharing, album, searching = true;
+    boolean sharing, album, searching = true, refreshing;
 
     public final class Local extends Binder { Sharing get() { return Sharing.this; } }
     public IBinder onBind(Intent intent) { return new Local(); }
@@ -32,6 +37,7 @@ public final class Sharing extends Service {
         folder = prefs.getString("folder", "");
         album = prefs.getBoolean("album", false) && Gallery.available(this);
         ui.postDelayed(() -> { searching = false; if (devices.isEmpty()) refresh(); }, 9000);
+        ui.postDelayed(this::checkPresence, 1000);
         id = prefs.getString("id", Link.randomId());
         prefs.edit().putString("id", id).apply();
         for (String pin : prefs.getAll().keySet()) {
@@ -55,7 +61,7 @@ public final class Sharing extends Service {
             .setOngoing(true).setContentIntent(home)
             .addAction(new Notification.Action.Builder(null, "停止共享", stop).build()).build());
         sharing = true;
-        for (Computer c : devices.values()) if (c.saved() && recent(c)) connect(c);
+        for (Computer c : devices.values()) if (c.saved() && c.seen != 0) connect(c);
         refresh();
         return START_NOT_STICKY;
     }
@@ -79,9 +85,66 @@ public final class Sharing extends Service {
         else refresh();
     }
     void refresh() { if (changed != null) changed.run(); }
-    static boolean recent(Computer c) { return SystemClock.elapsedRealtime() - c.seen < 10000 && c.seen > 0; }
-    private void discover() {
+    private void checkPresence() {
+        if (stopped) return;
+        if (expireBefore(SystemClock.elapsedRealtime() - DISCOVERY_TTL)) refresh();
+        ui.postDelayed(this::checkPresence, 1000);
+    }
+    // All mutations of the device list run on the main thread, even when
+    // the network interface disappears and the discovery loop is retrying.
+    private boolean expireBefore(long cutoff) {
+        boolean changed = false;
+        for (Iterator<Computer> it = devices.values().iterator(); it.hasNext();) {
+            Computer c = it.next();
+            if (c.seen != 0 && c.seen >= cutoff) continue;
+            if (c.online && c.link.missedHeartbeats(SystemClock.elapsedRealtime())) {
+                disconnect(c);
+                changed = true;
+            }
+            if (c.seen != 0) {
+                c.seen = 0;
+                changed = true;
+            }
+            if (!c.saved() && c.link == null) { it.remove(); changed = true; }
+        }
+        return changed;
+    }
+    void scanNow() {
+        if (refreshing || stopped) return;
+        refreshing = true;
+        long started = SystemClock.elapsedRealtime();
+        refresh();
+        Set<String> known = new HashSet<>();
+        for (Computer c : devices.values()) if (!c.ip.isEmpty()) known.add(c.ip);
+        // Probe saved addresses as well as the LAN. Never recycle the TLS
+        // connection: a refresh must not interrupt an upload or pairing.
+        new Thread(() -> {
+            DatagramSocket socket = udp;
+            if (socket == null || socket.isClosed()) return;
+            try { probe(socket, known); } catch (Exception ignored) {}
+        }, "manual-discovery").start();
+        ui.postDelayed(() -> {
+            expireBefore(started);
+            searching = refreshing = false;
+            refresh();
+        }, 3000);
+    }
+    private void probe(DatagramSocket socket, Set<String> known) throws Exception {
         byte[] question = (Link.VERSION + "?").getBytes(StandardCharsets.UTF_8);
+        Set<InetAddress> addresses = new HashSet<>();
+        addresses.add(InetAddress.getByName("255.255.255.255"));
+        for (String host : known) addresses.add(InetAddress.getByName(host));
+        for (NetworkInterface iface : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+            if (!iface.isUp() || iface.isLoopback()) continue;
+            for (InterfaceAddress address : iface.getInterfaceAddresses())
+                if (address.getBroadcast() != null) addresses.add(address.getBroadcast());
+        }
+        for (InetAddress ip : addresses) {
+            try { socket.send(new DatagramPacket(question, question.length, ip, Link.PORT)); }
+            catch (java.io.IOException ignored) {}
+        }
+    }
+    private void discover() {
         while (!stopped) {
             try (DatagramSocket s = new DatagramSocket()) {
                 udp = s; s.setBroadcast(true); s.setSoTimeout(1000);
@@ -89,20 +152,7 @@ public final class Sharing extends Service {
                 while (!stopped) {
                     if (SystemClock.elapsedRealtime() >= next) {
                         next = SystemClock.elapsedRealtime() + 3000;
-                        Set<InetAddress> addresses = new HashSet<>();
-                        addresses.add(InetAddress.getByName("255.255.255.255"));
-                        for (NetworkInterface iface : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                            if (!iface.isUp() || iface.isLoopback()) continue;
-                            for (InterfaceAddress address : iface.getInterfaceAddresses())
-                                if (address.getBroadcast() != null) addresses.add(address.getBroadcast());
-                        }
-                        for (InetAddress ip : addresses) {
-                            try { s.send(new DatagramPacket(question, question.length, ip, Link.PORT)); }
-                            catch (Exception ignored) {}
-                        }
-                        ui.post(() -> {
-                            if (devices.values().removeIf(c -> !recent(c) && !c.saved() && c.link == null)) refresh();
-                        });
+                        probe(s, Collections.emptySet());
                     }
                     DatagramPacket p = new DatagramPacket(new byte[512], 512);
                     try { s.receive(p); } catch (SocketTimeoutException timeout) { continue; }
@@ -117,9 +167,15 @@ public final class Sharing extends Service {
     private void found(String pin, String name, String host) {
         if (stopped || (!devices.containsKey(pin) && devices.size() >= 100)) return;
         Computer c = devices.computeIfAbsent(pin, k -> new Computer());
-        boolean update = !host.equals(c.ip) || !recent(c);
+        boolean update = !host.equals(c.ip) || c.seen == 0;
+        if (c.online && !host.equals(c.ip)) return;
         c.seen = SystemClock.elapsedRealtime(); c.pin = pin; c.ip = host;
-        if (!c.saved()) c.name = name;
+        c.advertisedName = name;
+        if (!name.equals(c.name) && (!c.saved() || c.online)) {
+            c.name = name;
+            if (c.saved()) prefs.edit().putString("name" + pin, name).apply();
+            update = true;
+        }
         if (sharing && c.saved() && c.link == null) connect(c);
         else if (update) refresh();
     }
@@ -127,7 +183,7 @@ public final class Sharing extends Service {
         if (c.link != null || (folder.isEmpty() && !album) || !sharing) return;
         Link link = new Link();
         c.link = link; c.error = ""; refresh();
-        String host = c.ip, token = c.token;
+        String host = c.ip, token = c.token, name = c.advertisedName;
         Tree tree = folder.isEmpty() ? null : new Tree(getContentResolver(), folder);
         Gallery gallery = album && Gallery.available(this) ? new Gallery(this) : null;
         if (tree == null && gallery == null) { disconnect(c); return; }
@@ -140,6 +196,8 @@ public final class Sharing extends Service {
                     public void connected(String key) {
                         ui.post(() -> {
                             if (c.link != link) return;
+                            c.name = name; c.ip = host;
+                            c.seen = SystemClock.elapsedRealtime();
                             c.code = ""; c.online = true; c.token = key;
                             prefs.edit().putString(c.pin, key).putString("name" + c.pin, c.name).apply();
                             refresh();
@@ -152,7 +210,8 @@ public final class Sharing extends Service {
             } catch (Exception e) {
                 ui.post(() -> {
                     if (c.link != link) return;
-                    c.error = c.online ? "" : (c.code.isEmpty() ? "连接失败，请检查网络" : "验证码错误或已过期");
+                    if (c.online) c.seen = 0;
+                    c.error = c.saved() ? "" : (c.code.isEmpty() ? "连接失败，请检查网络" : "验证码错误或已过期");
                     disconnect(c); refresh();
                 });
             }
