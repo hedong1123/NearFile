@@ -34,7 +34,7 @@ public partial class MainWindow
         if (items.Length == 0) return;
         if (!session.CanDelete)
         {
-            MessageBox.Show(this, "请将手机端近传更新至 1.4 或更高版本后再删除。", "需要更新手机端");
+            MessageBox.Show(this, "请将手机端近传更新至最新版后再删除。", "需要更新手机端");
             return;
         }
         string target = items.Length == 1 ? $"「{items[0].Name}」" : $"选中的 {items.Length} 项";
@@ -59,7 +59,7 @@ public partial class MainWindow
                     {
                         w.DeleteMedia(media, () => Dispatcher.InvokeAsync(() =>
                         {
-                            if (session == current) Status.Text = "旧版手机端正在等待确认，请在手机上处理。更新至 1.5 可改用目录授权。";
+                            if (session == current) Status.Text = "旧版手机端正在等待确认，请在手机上处理。更新手机端后可改用目录授权。";
                         }));
                         return true;
                     });

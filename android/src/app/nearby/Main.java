@@ -55,7 +55,7 @@ public final class Main extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(top); box.addView(r, lp); return r;
     }
-    private TextView text(LinearLayout parent, String label, int size, int color, boolean bold) {
+    private TextView text(ViewGroup parent, String label, int size, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(label); t.setTextSize(size); t.setTextColor(color);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
@@ -63,7 +63,7 @@ public final class Main extends Activity {
         parent.addView(t); return t;
     }
     private void grow(View v) { v.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1)); }
-    private void button(LinearLayout box, String label, boolean primary, Runnable click) {
+    private void button(ViewGroup box, String label, boolean primary, Runnable click) {
         TextView t = text(box, label, 14, primary ? Color.WHITE : INK, true);
         t.setPadding(dp(16), dp(12), dp(16), dp(12)); t.setGravity(Gravity.CENTER);
         t.setBackground(rounded(primary ? INK : 0xffebedef, 24));
@@ -74,12 +74,12 @@ public final class Main extends Activity {
         card.setPadding(dp(18), dp(15), dp(18), dp(17)); return card;
     }
     private void panelHeader(LinearLayout card, String title, String status, String details) {
-        card.setPadding(dp(18), dp(6), dp(6), dp(17));
+        card.setPadding(dp(18), dp(2), dp(6), dp(10));
         LinearLayout header = row(card, true, 0);
         header.setGravity(Gravity.TOP);
         LinearLayout labels = row(header, false, 0);
         grow(labels);
-        labels.setPadding(0, dp(9), 0, 0);
+        labels.setPadding(0, dp(8), 0, 0);
         text(labels, title, 16, INK, true);
         text(labels, status, 14, MUTED, false);
         ImageButton more = new ImageButton(this) {
@@ -125,7 +125,39 @@ public final class Main extends Activity {
         super.onResume();
         if (service != null && service.album && !Gallery.available(this)) service.setAlbum(false);
     }
-    private void gap(LinearLayout parent) { parent.addView(new View(this), dp(8), 1); }
+    private ViewGroup cardActions(LinearLayout card) {
+        ViewGroup actions = new ViewGroup(this) {
+            private int arrange(int width, boolean layout) {
+                int x = 0, y = 0, lineHeight = 0;
+                for (int i = 0; i < getChildCount(); i++) {
+                    View child = getChildAt(i);
+                    if (!layout) child.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST),
+                        MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                    int w = child.getMeasuredWidth(), h = child.getMeasuredHeight();
+                    if (x > 0 && x + w > width) {
+                        y += lineHeight + dp(6);
+                        x = lineHeight = 0;
+                    }
+                    if (layout) child.layout(x, y, x + w, y + h);
+                    x += w + dp(8);
+                    lineHeight = Math.max(lineHeight, h);
+                }
+                return y + lineHeight;
+            }
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = MeasureSpec.getSize(widthSpec);
+                setMeasuredDimension(width, resolveSize(arrange(width, false), heightSpec));
+            }
+            @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+                arrange(r - l, true);
+            }
+        };
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(5);
+        lp.rightMargin = dp(12);
+        card.addView(actions, lp);
+        return actions;
+    }
     private void pick(int request) {
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
             .addFlags(READ_WRITE | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), request);
@@ -193,10 +225,9 @@ public final class Main extends Activity {
         boolean empty = s.folder.isEmpty();
         panelHeader(share, "文件夹", empty ? "未选择文件夹" : DocumentsContract.getTreeDocumentId(Uri.parse(s.folder)),
             "共享期间，已配对的电脑可查看、写入和删除其中的文件。");
-        LinearLayout actions = row(share, true, 12);
+        ViewGroup actions = cardActions(share);
         button(actions, empty ? "选择文件夹" : "更换目录", empty && !s.album, () -> pick(SHARE_FOLDER));
         if (!empty) {
-            gap(actions);
             button(actions, "取消授权", false, () -> {
                 String old = s.folder;
                 s.setFolder("");
@@ -212,26 +243,23 @@ public final class Main extends Activity {
             albumDetails += "\n\n已配对电脑可直接删除近传导入的照片和视频。授权 DCIM、Pictures 等目录后，其中的相册内容也只需在电脑确认删除。";
         panelHeader(gallery, "相册", s.album ? (Gallery.limited(this) ? "已授权部分照片或视频" :
             "已授权照片和视频") : "未开启相册共享", albumDetails);
-        LinearLayout controls = row(gallery, true, 12);
+        ViewGroup controls = cardActions(gallery);
         if (!s.album) button(controls, "共享相册", true, this::chooseAlbum);
         else {
             button(controls, "关闭相册", false, () -> {
                 s.setAlbum(false);
                 if (s.sharing) start();
             });
-            if (Gallery.limited(this)) {
-                gap(controls);
-                button(controls, "重新选择", false, this::chooseAlbum);
-            }
+            if (Build.VERSION.SDK_INT >= 29)
+                button(controls, "授权相册目录", false, () -> pick(DELETE_FOLDER));
+            if (Gallery.limited(this)) button(controls, "重新选择", false, this::chooseAlbum);
         }
         if (Build.VERSION.SDK_INT >= 29) {
-            if (s.album) {
-                button(row(gallery, true, 8), "授权相册目录", false, () -> pick(DELETE_FOLDER));
-            }
             for (Uri root : Gallery.writableTrees(getContentResolver())) {
                 boolean shared = root.toString().equals(s.folder);
                 if (shared && !s.album) continue;
-                LinearLayout grant = row(gallery, true, 8);
+                LinearLayout grant = row(gallery, true, 5);
+                grant.setPadding(0, 0, dp(12), 0);
                 grow(text(grant, DocumentsContract.getTreeDocumentId(root), 13, INK, false));
                 if (shared) text(grant, "共享文件夹", 13, MUTED, false);
                 else button(grant, "撤销", false, () -> { release(root); render(); });
