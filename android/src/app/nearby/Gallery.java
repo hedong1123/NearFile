@@ -119,7 +119,7 @@ final class Gallery {
             if (target != null) targets.put(key, target);
         }
         if (!missing.isEmpty()) {
-            throw new IOException("请在手机「近传 → 相册 → 授权相册目录」中选择 " +
+            throw new IOException("请在手机「近传 → 相册 → 相册授权」中选择 " +
                 String.join("、", missing) + " 或其上级目录，再在电脑重试");
         }
         for (Map.Entry<String, Uri> entry : targets.entrySet()) {

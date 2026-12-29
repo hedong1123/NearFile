@@ -224,7 +224,7 @@ public final class Main extends Activity {
         LinearLayout share = panel();
         boolean empty = s.folder.isEmpty();
         panelHeader(share, "文件夹", empty ? "未选择文件夹" : DocumentsContract.getTreeDocumentId(Uri.parse(s.folder)),
-            "共享期间，已配对的电脑可查看、写入和删除其中的文件。");
+            "共享期间，已配对的电脑可在「文件」中查看、写入和删除此目录及子目录中的各类文件。\n\n同时共享相册时，近传会复用此目录的读写权限，无需重复授权。");
         ViewGroup actions = cardActions(share);
         button(actions, empty ? "选择文件夹" : "更换目录", empty && !s.album, () -> pick(SHARE_FOLDER));
         if (!empty) {
@@ -240,7 +240,8 @@ public final class Main extends Activity {
         LinearLayout gallery = panel();
         String albumDetails = "开启后，已配对的电脑可以浏览、下载和导入照片与视频。";
         if (Build.VERSION.SDK_INT >= 29)
-            albumDetails += "\n\n已配对电脑可直接删除近传导入的照片和视频。授权 DCIM、Pictures 等目录后，其中的相册内容也只需在电脑确认删除。";
+            albumDetails += "\n\n通过近传导入的照片和视频可直接在电脑上删除。要删除其他照片或视频，请点「相册授权」，选择原件所在的目录（如 DCIM/Camera）。"
+                + "\n\n授权后，删除该目录及子目录中的相册原件只需在已配对的电脑上确认。授权不会将目录添加到「文件」。已共享的文件夹无需重复授权。";
         panelHeader(gallery, "相册", s.album ? (Gallery.limited(this) ? "已授权部分照片或视频" :
             "已授权照片和视频") : "未开启相册共享", albumDetails);
         ViewGroup controls = cardActions(gallery);
@@ -251,7 +252,7 @@ public final class Main extends Activity {
                 if (s.sharing) start();
             });
             if (Build.VERSION.SDK_INT >= 29)
-                button(controls, "授权相册目录", false, () -> pick(DELETE_FOLDER));
+                button(controls, "相册授权", false, () -> pick(DELETE_FOLDER));
             if (Gallery.limited(this)) button(controls, "重新选择", false, this::chooseAlbum);
         }
         if (Build.VERSION.SDK_INT >= 29) {
