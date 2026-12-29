@@ -68,19 +68,25 @@
        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,13">
          <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
            <Button Style="{StaticResource Glyph}" Click="Reload" Content="&#xE72C;" ToolTip="刷新 (F5)"/>
-           <Button Style="{StaticResource Glyph}" Click="Remove" Content="&#xE74D;" ToolTip="删除设备" Margin="3,0,12,0"/>
+           <Button Name="DeleteButton" Style="{StaticResource Glyph}" Click="DeleteSelected" Content="&#xE74D;"
+                   IsEnabled="False" ToolTip="删除手机上的选中项" Margin="3,0,9,0"/>
+           <Button Name="ExportButton" Click="ExportSelected" Padding="13,8" Margin="0,0,8,0" IsEnabled="False"
+                   BorderThickness="1" BorderBrush="#DEDFE2" ToolTip="选择电脑上的保存文件夹">
+             <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE896;"/><TextBlock Name="ExportLabel" Text="下载文件" Margin="8,0,0,0" FontSize="13"/></StackPanel>
+           </Button>
            <Button Name="Upload" Style="{StaticResource Primary}" Click="Choose" Padding="14,9">
              <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE898;"/><TextBlock Name="UploadLabel" Text="上传文件" Margin="8,0,0,0" FontSize="13"/></StackPanel>
            </Button>
          </StackPanel>
-         <DockPanel>
-           <TextBlock Name="DeviceTitle" FontSize="22" MaxWidth="155" FontWeight="SemiBold" Margin="0,0,16,0"/>
-           <Border HorizontalAlignment="Left" VerticalAlignment="Center" Background="#F3F3F5" CornerRadius="10" Padding="3">
+         <DockPanel HorizontalAlignment="Left">
+           <Border DockPanel.Dock="Right" VerticalAlignment="Center" Background="#F3F3F5" CornerRadius="10" Padding="3" Margin="0,0,8,0">
              <StackPanel Orientation="Horizontal">
                <Button Name="FilesTab" Click="SwitchTab" FontSize="13" Padding="14,5" Content="文件"/>
                <Button Name="AlbumTab" Click="SwitchTab" FontSize="13" Padding="14,5" Content="相册"/>
              </StackPanel>
            </Border>
+           <TextBlock Name="DeviceTitle" MaxWidth="155" FontSize="22" FontWeight="SemiBold" Margin="0,0,12,0"
+                      ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
          </DockPanel>
        </DockPanel>
        <DockPanel Name="AlbumBar" DockPanel.Dock="Top" Margin="0,0,0,10" Visibility="Collapsed">
@@ -115,7 +121,8 @@
          <ListBox Name="Files" BorderThickness="0" Background="Transparent" SelectionMode="Extended"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto" FocusVisualStyle="{x:Null}"
              VirtualizingPanel.VirtualizationMode="Recycling" MouseDoubleClick="Open" PreviewMouseLeftButtonDown="BeginDrag"
-             PreviewMouseMove="MoveDrag" SelectionChanged="Selection">
+             PreviewMouseMove="MoveDrag" PreviewMouseLeftButtonUp="EndDrag" LostMouseCapture="LostDrag"
+             PreviewMouseRightButtonDown="SelectForMenu" SelectionChanged="Selection">
            <ListBox.ItemContainerStyle>
              <Style TargetType="ListBoxItem">
                <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
@@ -151,7 +158,8 @@
          <ListBox Name="Media" Visibility="Collapsed" SelectionMode="Extended" Background="Transparent" BorderThickness="0"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
              ScrollViewer.CanContentScroll="False" MouseDoubleClick="Open" PreviewMouseLeftButtonDown="BeginDrag"
-             PreviewMouseMove="MoveDrag" SelectionChanged="Selection" FocusVisualStyle="{x:Null}">
+             PreviewMouseMove="MoveDrag" PreviewMouseLeftButtonUp="EndDrag" LostMouseCapture="LostDrag"
+             PreviewMouseRightButtonDown="SelectForMenu" SelectionChanged="Selection" FocusVisualStyle="{x:Null}">
            <ListBox.ItemsPanel>
              <ItemsPanelTemplate><WrapPanel SizeChanged="ResizeTiles" ItemWidth="146"/></ItemsPanelTemplate>
            </ListBox.ItemsPanel>

@@ -15,9 +15,16 @@ public partial class MainWindow : Window
     string? selected;
     Session? current;
     string folder = "";
-    bool busy, pairing;
+    bool pairing, working;
+    bool busy
+    {
+        get => working;
+        set { working = value; UpdateActions(); }
+    }
     CancellationTokenSource? transfer;
     Point? origin;
+    Item? heldItem;
+    Item[]? dragSelection;
     ListBoxItem? hover;
     long total, lastUpdate;
 
@@ -81,6 +88,7 @@ public partial class MainWindow : Window
             var button = new Button { Content = panel, HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 Padding = new Thickness(12, 10, 14, 10), Background = selected == phone.Id ? Color("#EAEAEC") : Brushes.Transparent };
             button.Click += (_, _) => { if (!busy) { selected = phone.Id; Sync(); } };
+            button.ContextMenu = DeviceMenu(phone);
             Peers.Children.Add(button);
         }
         var requests = hub.Waiting;
@@ -108,6 +116,7 @@ public partial class MainWindow : Window
             : "请在手机上开启共享，并连接同一局域网。\n设备上线后将自动连接。";
         Connect.Content = active == null ? "添加设备" : "删除设备";
         if (current == session) return;
+        ResetDrag();
         current = session;
         folder = "";
         ResetGallery();
@@ -121,7 +130,11 @@ public partial class MainWindow : Window
 
     void Add(object sender, RoutedEventArgs e)
     {
-        if (sender == Connect && selected != null) { Remove(sender, e); return; }
+        if (sender == Connect && selected != null)
+        {
+            if (hub.Phones.FirstOrDefault(p => p.Id == selected) is Phone phone) RemoveDevice(phone);
+            return;
+        }
         if (busy) return;
         Overlay.Visibility = Visibility.Visible;
         Code.Clear();
@@ -153,13 +166,31 @@ public partial class MainWindow : Window
         Sync();
         if (id == null) { Code.Clear(); PairHint.Text = "验证码有误或已过期，请在手机上重新连接。"; }
     }
-    void Remove(object sender, RoutedEventArgs e)
+    ContextMenu DeviceMenu(Phone phone)
     {
-        if (busy || selected == null) return;
-        if (MessageBox.Show(this, "删除设备并断开连接？下次需要重新配对。", "近传",
-                MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK)
+        var menu = new ContextMenu();
+        var details = new MenuItem { Header = "属性" };
+        details.Click += (_, _) =>
         {
-            try { hub.Remove(selected); }
+            var session = hub.Find(phone.Id);
+            var state = session == null ? "离线" : "已连接\n正在共享" +
+                (session.HasFiles && session.HasAlbum ? "文件夹和相册" : session.HasFiles ? "文件夹" : "相册");
+            MessageBox.Show(this, $"{phone.Name}\nAndroid · {state}", "设备属性");
+        };
+        var remove = new MenuItem { Header = "删除设备" };
+        menu.Opened += (_, _) => remove.IsEnabled = !busy;
+        remove.Click += (_, _) => RemoveDevice(phone);
+        menu.Items.Add(details);
+        menu.Items.Add(remove);
+        return menu;
+    }
+    void RemoveDevice(Phone phone)
+    {
+        if (busy) return;
+        if (MessageBox.Show(this, $"删除设备「{phone.Name}」并断开连接？\n文件会保留，下次连接需要重新配对。", "删除设备",
+                MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) == MessageBoxResult.OK)
+        {
+            try { hub.Remove(phone.Id); }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "无法删除设备"); }
         }
     }
@@ -218,7 +249,31 @@ public partial class MainWindow : Window
         $"{Files.Items.Count} 个项目　 ·　拖入文件上传，或将选中项拖到资源管理器" :
         $"已选 {Active.SelectedItems.Count} 项　 ·　Ctrl+C 复制到电脑　　Ctrl+V " +
             (albumMode ? "导入相册" : "上传到当前目录");
-    void Selection(object sender, SelectionChangedEventArgs e) { if (!busy) Count(); }
+    void UpdateActions()
+    {
+        ExportButton.IsEnabled = DeleteButton.IsEnabled = !busy && current != null && Active.SelectedItems.Count > 0;
+    }
+    void Selection(object sender, SelectionChangedEventArgs e)
+    {
+        if (sender != Active) return;
+        UpdateActions();
+        if (!busy) Count();
+    }
+    void SelectForMenu(object sender, MouseButtonEventArgs e)
+    {
+        Active.ContextMenu = null;
+        if (busy || Row(e.OriginalSource) is not ListBoxItem row) return;
+        e.Handled = true;
+        if (!row.IsSelected) Active.SelectedItem = row.DataContext;
+        var menu = new ContextMenu();
+        var export = new MenuItem { Header = albumMode ? "导出相册…" : "导出文件…" };
+        var delete = new MenuItem { Header = "删除" };
+        export.Click += ExportSelected;
+        delete.Click += DeleteSelected;
+        menu.Items.Add(export);
+        menu.Items.Add(delete);
+        Active.ContextMenu = menu;
+    }
     void Reload(object sender, RoutedEventArgs e) => Browse(albumMode);
     void Up(object sender, RoutedEventArgs e) => _ = Navigate(folder.Contains('/') ? folder[..folder.LastIndexOf('/')] : "");
     ListBoxItem? Row(object source) => source is DependencyObject obj ?
@@ -298,14 +353,52 @@ public partial class MainWindow : Window
             Wire.Join(folder, sub.Name) : folder;
         Send(paths, parent);
     }
-    void BeginDrag(object sender, MouseButtonEventArgs e) =>
-        origin = Row(e.OriginalSource) != null && e.ClickCount == 1 ? e.GetPosition(Active) : null;
+    void BeginDrag(object sender, MouseButtonEventArgs e)
+    {
+        ResetDrag();
+        if (busy || e.ClickCount != 1 || Row(e.OriginalSource) is not ListBoxItem row) return;
+        origin = e.GetPosition(Active);
+        // Extended selection normally collapses on mouse-down, before a drag can start.
+        if (row.IsSelected && Active.SelectedItems.Count > 1 && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            e.Handled = true;
+            Active.CaptureMouse();
+            heldItem = (Item)row.DataContext;
+            dragSelection = SelectedItems();
+        }
+    }
+    void ResetDrag()
+    {
+        origin = null;
+        dragSelection = null;
+        heldItem = null;
+    }
+    void LostDrag(object sender, MouseEventArgs e)
+    {
+        if (e.OriginalSource == sender) ResetDrag();
+    }
+    void EndDrag(object sender, MouseButtonEventArgs e)
+    {
+        var item = heldItem;
+        ResetDrag();
+        if (item == null) return;
+        e.Handled = true;
+        Active.ReleaseMouseCapture();
+        Active.UnselectAll();
+        Active.SelectedItem = item;
+        (Active.ItemContainerGenerator.ContainerFromItem(item) as ListBoxItem)?.Focus();
+    }
     void MoveDrag(object sender, MouseEventArgs e)
     {
         if (origin == null || e.LeftButton != MouseButtonState.Pressed || busy) return;
-        if ((origin.Value - e.GetPosition(Active)).Length < 6) return;
-        origin = null;
-        Copy(true);
+        var delta = origin.Value - e.GetPosition(Active);
+        if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
+            Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+        var items = dragSelection ?? SelectedItems();
+        ResetDrag();
+        Active.ReleaseMouseCapture();
+        e.Handled = true;
+        Copy(true, items);
     }
 
     void Progress(string name, long bytes)
@@ -384,9 +477,10 @@ public partial class MainWindow : Window
         Status.Text = transfer!.IsCancellationRequested ? "已取消传输" : "传输失败 · " + ex.Message;
         if (!transfer.IsCancellationRequested) MessageBox.Show(this, Status.Text, "近传", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
-    async void Copy(bool drag)
+    Item[] SelectedItems() => Active.SelectedItems.Cast<Item>().ToArray();
+    async void Copy(bool drag, Item[]? snapshot = null)
     {
-        var items = Active.SelectedItems.Cast<Item>().ToArray();
+        var items = snapshot ?? SelectedItems();
         if (items.Length == 0 || busy || current == null) return;
         var session = BeginTransfer();
         string staging = Path.Combine(Cache, Guid.NewGuid().ToString("N"));

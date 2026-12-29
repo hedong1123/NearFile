@@ -63,6 +63,21 @@ final class Tree implements Link.Storage {
         return resolver.openInputStream(doc(resolve(path)));
     }
 
+    public void delete(String path, boolean directory, long size, long modified) throws IOException {
+        if (path.isEmpty()) throw new IOException("不能删除共享目录");
+        String id = resolve(path);
+        if (id.equals(DocumentsContract.getTreeDocumentId(root))) throw new IOException("不能删除共享目录");
+        Uri uri = doc(id);
+        try (Cursor c = resolver.query(uri, COLUMNS, null, null, null)) {
+            if (c == null || !c.moveToFirst() || !id.equals(c.getString(0)) ||
+                !path.substring(path.lastIndexOf('/') + 1).equals(c.getString(1)) ||
+                directory != Document.MIME_TYPE_DIR.equals(c.getString(2)) ||
+                size != c.getLong(3) || modified != c.getLong(4))
+                throw new IOException("项目已变化，请刷新后重试");
+        }
+        if (!DocumentsContract.deleteDocument(resolver, uri)) throw new IOException("文件提供方拒绝删除");
+    }
+
     private Uri create(String parent, String name, String mime) throws IOException {
         validate(name);
         Uri uri = DocumentsContract.createDocument(resolver, doc(resolve(parent)), mime, name);

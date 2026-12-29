@@ -13,14 +13,18 @@ var sta = new Thread(() =>
         var native = (IDataObject)deferred;
         var format = new FORMATETC { cfFormat = 15, tymed = TYMED.TYMED_HGLOBAL, lindex = -1, dwAspect = DVASPECT.DVASPECT_CONTENT };
         if (native.QueryGetData(ref format) != 0) throw new Exception("CF_HDROP missing");
-        string path = Path.GetFullPath("中文测试.txt");
-        _ = Task.Run(async () => { await Task.Delay(150); ready.SetResult([path]); });
+        string[] paths = ["中文测试.txt", "目录", "照片 2.jpg", "视频.mp4"];
+        paths = paths.Select(Path.GetFullPath).ToArray();
+        _ = Task.Run(async () => { await Task.Delay(150); ready.SetResult(paths); });
         native.GetData(ref format, out var medium);
         try
         {
             var text = new System.Text.StringBuilder(1024);
-            if (DragQueryFile(medium.unionmember, 0, text, text.Capacity) == 0 || text.ToString() != path)
-                throw new Exception("Explorer drag path mismatch");
+            if (DragQueryFile(medium.unionmember, uint.MaxValue, text, text.Capacity) != paths.Length)
+                throw new Exception("Explorer drag item count mismatch");
+            for (uint i = 0; i < paths.Length; i++)
+                if (DragQueryFile(medium.unionmember, i, text, text.Capacity) == 0 || text.ToString() != paths[i])
+                    throw new Exception("Explorer drag path mismatch");
         }
         finally { ReleaseStgMedium(ref medium); }
     }
@@ -47,6 +51,7 @@ try
             throw new Exception("Unsafe Windows path");
     }
     Console.WriteLine("Windows path tests passed.");
+    TransferTests.Run(work);
     VideoTests.Run(work);
     foreach (string sample in args.Where(x => x.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)))
         Console.WriteLine($"{Path.GetFileName(sample)}: {VideoOrientation.Read(sample)}");

@@ -15,10 +15,13 @@ public final class Main extends Activity {
     private static final int INK = 0xff1c1d20, MUTED = 0xff70737a, LIGHT = 0xfff5f6f7;
     private LinearLayout page;
     private Sharing service;
+    private String confirming;
+    private Boolean decision;
     private final ServiceConnection binding = new ServiceConnection() {
         public void onServiceConnected(ComponentName name, IBinder binder) {
             service = ((Sharing.Local)binder).get();
             service.changed = Main.this::render;
+            finishDecision();
             render();
         }
         public void onServiceDisconnected(ComponentName name) { service = null; }
@@ -26,6 +29,7 @@ public final class Main extends Activity {
 
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null) confirming = state.getString("confirming");
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.WHITE);
         scroll.setOnApplyWindowInsetsListener((v, in) -> {
@@ -103,8 +107,35 @@ public final class Main extends Activity {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
                       Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), 1);
     }
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("confirming", confirming);
+    }
+    private void confirmDelete(Link.Approval request) {
+        if (service == null || service.pending != request || request.result.isDone() || confirming != null) return;
+        confirming = request.id;
+        try {
+            startIntentSenderForResult(request.intent.getIntentSender(), 5, null, 0, 0, 0);
+        } catch (IntentSender.SendIntentException | SecurityException e) {
+            confirming = null;
+            request.result.complete(false);
+            toast("无法打开系统删除确认");
+        }
+    }
+    private void finishDecision() {
+        if (service == null || decision == null) return;
+        Link.Approval pending = service.pending;
+        if (pending != null && pending.id.equals(confirming)) pending.result.complete(decision);
+        confirming = null;
+        decision = null;
+    }
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == 5) {
+            decision = result == RESULT_OK;
+            finishDecision();
+            return;
+        }
         if (request != 1 || result != RESULT_OK || data == null || data.getData() == null || service == null) return;
         Uri uri = data.getData();
         int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
@@ -151,11 +182,22 @@ public final class Main extends Activity {
         grow(text(heading, "近传", 30, INK, true));
         text(heading, s.sharing ? "●  正在共享" : "○  未共享", 13, s.sharing ? 0xff15845a : MUTED, false);
         text(page, Build.MODEL + "   /   Android " + Build.VERSION.RELEASE, 14, MUTED, false);
+        Link.Approval pending = s.pending;
+        if (pending != null && !pending.result.isDone()) {
+            LinearLayout review = panel();
+            text(review, "相册删除请求", 16, INK, true);
+            text(review, s.requester.name + " 请求删除 " + pending.count + " 项。请核对系统提示中的内容。", 14, MUTED, false);
+            LinearLayout buttons = row(review, true, 12);
+            button(buttons, "查看并确认", true, () -> confirmDelete(pending));
+            gap(buttons);
+            button(buttons, "取消", false, () -> pending.result.complete(false));
+        }
         LinearLayout share = panel();
         text(share, "文件夹", 16, INK, true);
         boolean empty = s.folder.isEmpty();
-        text(share, empty ? "选择一个文件夹，允许已配对的电脑查看和写入其中的文件。" :
+        text(share, empty ? "选择一个文件夹，允许已配对的电脑查看、写入和删除其中的文件。" :
             DocumentsContract.getTreeDocumentId(Uri.parse(s.folder)), 14, MUTED, false);
+        if (!empty) text(share, "已配对的电脑可查看、写入和删除其中的文件。", 13, MUTED, false);
         LinearLayout actions = row(share, true, 12);
         button(actions, empty ? "选择文件夹" : "更换目录", empty && !s.album, this::pick);
         if (!empty) {
@@ -173,7 +215,7 @@ public final class Main extends Activity {
         LinearLayout gallery = panel();
         text(gallery, "相册", 16, INK, true);
         text(gallery, s.album ? (Gallery.limited(this) ? "已授权部分照片或视频" : "已授权照片和视频") :
-            "开启后，已配对的电脑可以浏览、下载和导入照片与视频。", 14, MUTED, false);
+            "开启后，已配对的电脑可以浏览、下载、导入照片与视频，并请求删除。", 14, MUTED, false);
         LinearLayout controls = row(gallery, true, 12);
         if (!s.album) button(controls, "共享相册", true, this::chooseAlbum);
         else {

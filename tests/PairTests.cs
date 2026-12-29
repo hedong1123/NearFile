@@ -1,4 +1,5 @@
 using NearFile;
+using System.Buffers.Binary;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -41,9 +42,52 @@ static class PairTests
         if (restarted.Pin != pin) throw new Exception("Certificate changed");
         using (var bad = Connect(restarted, id, RandomHex(), out var denied))
             if (denied.Read() != "GONE") throw new Exception("Unpaired token accepted");
+        using (var latest = Connect(restarted, id, key, out var phone, "NearFile/3"))
+        {
+            if (phone.Read() != "OK" || restarted.Find(id) is not { CanDelete: true, HasFiles: true, HasAlbum: true } pc)
+                throw new Exception("Missing shared content or delete capability");
+            var remove = pc.Run(w =>
+            {
+                w.DeleteFile("目录", new Item("样本.txt", false, 5, 10));
+                return true;
+            });
+            if (phone.Read() != "DELETE" || phone.Read() != "目录/样本.txt") throw new Exception("Wrong delete target");
+            byte[] metadata = new byte[17];
+            latest.ReadExactly(metadata);
+            if (metadata[0] != 0 || BinaryPrimitives.ReadInt64BigEndian(metadata.AsSpan(1)) != 5 ||
+                BinaryPrimitives.ReadInt64BigEndian(metadata.AsSpan(9)) != 10)
+                throw new Exception("Missing file safety checks");
+            phone.Send("项目已变化");
+            try { await remove; throw new Exception("Deletion rejection ignored"); }
+            catch (RemoteError) { }
+            foreach (bool accept in new[] { false, true })
+            {
+                int prompts = 0;
+                var batch = pc.Run(w =>
+                {
+                    w.DeleteMedia([new("i7", "1.jpg", "", 1, 0, 0), new("v9", "2.mp4", "", 2, 0, 3)], () => prompts++);
+                    return true;
+                });
+                if (phone.Read() != "DELETE_MEDIA") throw new Exception("Expected media deletion");
+                byte[] count = new byte[4];
+                latest.ReadExactly(count);
+                if (BinaryPrimitives.ReadInt32BigEndian(count) != 2 ||
+                    phone.Read() != "i7" || phone.Read() != "v9") throw new Exception("Wrong media selection");
+                for (int i = 0; i < 2; i++)
+                {
+                    phone.Send("WAIT");
+                    if (phone.Read() != "POLL") throw new Exception("Lost confirmation session");
+                }
+                phone.Send(accept ? "OK" : "手机已取消删除");
+                try { await batch; if (!accept) throw new Exception("Cancellation ignored"); }
+                catch (RemoteError) when (!accept) { }
+                if (prompts != 1) throw new Exception("Unexpected mobile approval prompt count");
+            }
+            Console.WriteLine("File deletion guards, batch media approval and cancellation passed.");
+        }
         using (var good = Connect(restarted, id, key, out var session))
         {
-            if (session.Read() != "OK") throw new Exception("Reconnect failed");
+            if (session.Read() != "OK" || restarted.Find(id)?.CanDelete != false) throw new Exception("Legacy reconnect failed");
             restarted.Remove(id);
             if (session.Read() != "FORGET") throw new Exception("Missing removal notification");
         }
@@ -52,7 +96,7 @@ static class PairTests
         Console.WriteLine("Pairing, rejection, restart, deletion and revocation passed.");
     }
 
-    static SslStream Connect(Hub hub, string id, string token, out Wire wire)
+    static SslStream Connect(Hub hub, string id, string token, out Wire wire, string version = "NearFile/1")
     {
         var client = new TcpClient("127.0.0.1", hub.ListeningPort);
         var tls = new SslStream(client.GetStream(), false, (_, cert, _, _) =>
@@ -60,7 +104,8 @@ static class PairTests
         tls.ReadTimeout = tls.WriteTimeout = 5000;
         tls.AuthenticateAsClient("NearFile");
         wire = new Wire(tls);
-        wire.Send("NearFile/1"); wire.Send(id); wire.Send("Phone"); wire.Send(token);
+        wire.Send(version); wire.Send(id); wire.Send("Phone"); wire.Send(token);
+        if (version != "NearFile/1") wire.Send("FA");
         return tls;
     }
 }

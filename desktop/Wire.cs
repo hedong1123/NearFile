@@ -115,6 +115,36 @@ sealed class Wire(Stream stream)
         return bytes;
     }
 
+    public void DeleteFile(string parent, Item item)
+    {
+        if (item is MediaItem) throw new ArgumentException("请通过相册删除媒体");
+        var path = Join(parent, item.Name);
+        Send("DELETE"); Send(path);
+        buffer[0] = item.IsDirectory ? (byte)1 : (byte)0;
+        BinaryPrimitives.WriteInt64BigEndian(buffer.AsSpan(1), item.Size);
+        BinaryPrimitives.WriteInt64BigEndian(buffer.AsSpan(9), item.Time);
+        stream.Write(buffer, 0, 17);
+        Check();
+    }
+
+    public void DeleteMedia(MediaItem[] items, Action waiting)
+    {
+        if (items.Length is < 1 or > 40) throw new ArgumentOutOfRangeException(nameof(items));
+        Send("DELETE_MEDIA");
+        BinaryPrimitives.WriteInt32BigEndian(buffer, items.Length);
+        stream.Write(buffer, 0, 4);
+        foreach (var item in items) Send(item.Key);
+        bool notified = false;
+        while (true)
+        {
+            string response = Read();
+            if (response == "OK") return;
+            if (response != "WAIT") throw new RemoteError(response);
+            if (!notified) { waiting(); notified = true; }
+            Send("POLL");
+        }
+    }
+
     public void Upload(string source, string parent, Action<string, long> progress, bool album = false)
     {
         var flags = File.GetAttributes(source);
@@ -161,6 +191,29 @@ sealed class Wire(Stream stream)
         for (int i = 2; Path.Exists(candidate); i++)
             candidate = Path.Combine(root, $"{Path.GetFileNameWithoutExtension(safe)} ({i}){Path.GetExtension(safe)}");
         return candidate;
+    }
+
+    // Stage on the target volume so each completed top-level item appears in one move.
+    public void Export(string parent, Item[] items, string root, Action<string, long> progress)
+    {
+        string staging = Path.Combine(root, ".nearfile-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
+        try
+        {
+            foreach (var item in items)
+            {
+                string source = Download(parent, item, staging, progress);
+                string destination = Destination(root, item.Name);
+                if (item.IsDirectory) Directory.Move(source, destination);
+                else File.Move(source, destination);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(staging, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 
     public string Download(string parent, Item item, string root, Action<string, long> progress, int depth = 0)

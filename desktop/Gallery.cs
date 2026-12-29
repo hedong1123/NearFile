@@ -58,6 +58,7 @@ public partial class MainWindow
         FolderBar.Visibility = Columns.Visibility = Files.Visibility = Show(!photos);
         AlbumBar.Visibility = Media.Visibility = Show(photos);
         UploadLabel.Text = photos ? "导入相册" : "上传文件";
+        ExportLabel.Text = photos ? "导出相册" : "下载文件";
         Empty.Visibility = Visibility.Collapsed;
         if (!photos)
         {

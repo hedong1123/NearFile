@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.security.cert.*;
 import java.util.*;
+import java.util.concurrent.*;
 import javax.net.ssl.*;
 
 /** The phone always initiates the connection. Only a pinned PC can issue commands. */
@@ -39,6 +40,7 @@ final class Link implements Closeable {
     interface Storage {
         List<Entry> list(String path) throws Exception;
         InputStream read(String path) throws Exception;
+        void delete(String path, boolean directory, long size, long modified) throws Exception;
         String mkdir(String parent, String name) throws Exception;
         String write(String parent, String name, InputStream source, long length) throws Exception;
     }
@@ -46,6 +48,36 @@ final class Link implements Closeable {
         void code(String value);
         void connected(String secret);
         void forgotten();
+        void requestDelete(Approval request);
+    }
+
+    static final class Approval {
+        final String id = randomId();
+        final android.app.PendingIntent intent;
+        final int count;
+        final CompletableFuture<Boolean> result = new CompletableFuture<>();
+        Approval(android.app.PendingIntent intent, int count) {
+            this.intent = intent;
+            this.count = count;
+        }
+    }
+
+    private void approve(Events events, android.app.PendingIntent intent, int count) throws Exception {
+        Approval request = new Approval(intent, count);
+        events.requestDelete(request);
+        try {
+            long until = android.os.SystemClock.elapsedRealtime() + 120000;
+            while (!request.result.isDone()) {
+                if (android.os.SystemClock.elapsedRealtime() >= until)
+                    throw new IOException("确认超时，请在手机上检查结果");
+                // Keep the ordered stream alive and detect a disconnected PC.
+                send("WAIT"); out.flush();
+                if (!"POLL".equals(receive())) throw new IOException("删除请求中断");
+                try { request.result.get(2, TimeUnit.SECONDS); }
+                catch (TimeoutException ignored) {}
+            }
+            if (!request.result.get()) throw new IOException("手机已取消删除");
+        } finally { request.result.complete(false); }
     }
 
     static String hex(byte[] data) {
@@ -107,8 +139,8 @@ final class Link implements Closeable {
         tls.startHandshake();
         in = new DataInputStream(new BufferedInputStream(tls.getInputStream(), 65536));
         out = new DataOutputStream(new BufferedOutputStream(tls.getOutputStream(), 65536));
-        send(gallery == null ? VERSION : "NearFile/2"); send(id); send(name); send(secret);
-        if (gallery != null) send(storage == null ? "A" : "FA");
+        send("NearFile/3"); send(id); send(name); send(secret);
+        send(gallery == null ? "F" : storage == null ? "A" : "FA");
         if (secret.isEmpty()) {
             String code = String.format(Locale.ROOT, "%06d", RNG.nextInt(1000000));
             String salt = randomId();
@@ -144,6 +176,14 @@ final class Link implements Closeable {
                     send(m.key); send(m.name); send(m.album);
                     out.writeLong(m.size); out.writeLong(m.time); out.writeLong(m.duration);
                 }
+            } else if (gallery != null && "DELETE_MEDIA".equals(op)) {
+                int count = in.readInt();
+                if (count < 1 || count > 40) throw new IOException("无效的相册选择");
+                List<String> keys = new ArrayList<>();
+                for (int i = 0; i < count; i++) keys.add(receive());
+                try { gallery.delete(keys, (intent, n) -> approve(events, intent, n)); }
+                catch (Exception e) { error(e); continue; }
+                send("OK");
             } else if (gallery != null && ("THUMB".equals(op) || "PREVIEW".equals(op))) {
                 String key = receive();
                 byte[] image;
@@ -171,6 +211,13 @@ final class Link implements Closeable {
                 for (Entry f : files) {
                     send(f.name); out.writeBoolean(f.dir); out.writeLong(f.size); out.writeLong(f.time);
                 }
+            } else if (storage != null && "DELETE".equals(op)) {
+                String path = receive();
+                boolean directory = in.readBoolean();
+                long size = in.readLong(), modified = in.readLong();
+                try { storage.delete(path, directory, size, modified); }
+                catch (Exception e) { error(e); continue; }
+                send("OK");
             } else if ((storage != null && "GET".equals(op)) || (gallery != null && "MEDIA".equals(op))) {
                 String path = receive();
                 InputStream stream;

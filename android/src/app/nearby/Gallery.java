@@ -1,6 +1,8 @@
 package app.nearby;
 
 import android.Manifest.permission;
+import android.app.PendingIntent;
+import android.app.RecoverableSecurityException;
 import android.content.*;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -88,6 +90,37 @@ final class Gallery {
     }
     InputStream read(String key) throws IOException {
         return resolver.openInputStream(resolve(key));
+    }
+
+    interface Confirm {
+        void request(PendingIntent intent, int count) throws Exception;
+    }
+
+    void delete(List<String> keys, Confirm confirm) throws Exception {
+        Set<Uri> targets = new LinkedHashSet<>();
+        for (String key : keys) targets.add(resolve(key));
+        if (Build.VERSION.SDK_INT >= 30) {
+            // On Android 11+ the system performs the deletion before returning RESULT_OK.
+            confirm.request(MediaStore.createDeleteRequest(resolver, targets), targets.size());
+        } else {
+            for (Uri uri : targets) {
+                if (Build.VERSION.SDK_INT == 29) deleteOnQ(uri, confirm);
+                else deleteOne(uri);
+            }
+        }
+        visible.removeAll(keys);
+    }
+
+    private void deleteOnQ(Uri uri, Confirm confirm) throws Exception {
+        try { deleteOne(uri); }
+        catch (RecoverableSecurityException e) {
+            confirm.request(e.getUserAction().getActionIntent(), 1);
+            deleteOne(uri);
+        }
+    }
+
+    private void deleteOne(Uri uri) throws IOException {
+        if (resolver.delete(uri, null, null) != 1) throw new IOException("无法删除，请刷新相册");
     }
 
     byte[] preview(String key, boolean large) throws IOException {

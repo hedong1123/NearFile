@@ -33,6 +33,8 @@ public final class Sharing extends Service {
     private PowerManager.WakeLock cpu;
     private WifiManager.WifiLock wifi;
     Runnable changed;
+    Link.Approval pending;
+    Computer requester;
     String folder;
     boolean sharing, album, searching = true, refreshing;
 
@@ -236,6 +238,24 @@ public final class Sharing extends Service {
         new Thread(() -> {
             try (Link client = link) {
                 client.run(host, c.pin, id, Build.MODEL, token, tree, gallery, new Link.Events() {
+                    public void requestDelete(Link.Approval request) {
+                        ui.post(() -> {
+                            if ((pending != null && !pending.result.isDone()) || c.link != link || request.result.isDone()) {
+                                request.result.complete(false);
+                                return;
+                            }
+                            pending = request;
+                            requester = c;
+                            request.result.whenComplete((ok, error) -> ui.post(() -> {
+                                if (pending == request) {
+                                    pending = null;
+                                    requester = null;
+                                    refresh();
+                                }
+                            }));
+                            refresh();
+                        });
+                    }
                     public void code(String value) {
                         ui.post(() -> { if (c.link == link) { c.code = value; refresh(); } });
                     }
@@ -265,6 +285,7 @@ public final class Sharing extends Service {
         }, "phone-" + host).start();
     }
     void disconnect(Computer c) {
+        if (requester == c && pending != null) pending.result.complete(false);
         c.code = ""; c.online = false;
         if (c.link != null) c.link.close();
         c.link = null;
