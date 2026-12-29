@@ -1,5 +1,6 @@
 #requires -Version 7.0
 # Windows x64 + JDK 17. SDKs are isolated to this checkout.
+param([switch]$InitializeSigningKey)
 $ErrorActionPreference = 'Stop'
 
 function Save-ToolArchive($Url, $Zip, $Sha256, [long]$Size) {
@@ -69,7 +70,7 @@ try {
     Install-LocalTools sdk10 'https://dotnetcli.blob.core.windows.net/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-win-x64.zip' 'D88229E853E254122027AF63A802D62BBC70E3E83779B1A7ADFEBB00DEF9C794' 'dotnet.exe' 303609984
     Install-LocalTools platform 'https://dl.google.com/android/repository/platform-35_r02.zip' '0988CACAD01B38A18A47BAC14A0695F246BC76C1B06C0EEB8EB0DC825AB0C8E0' 'android-35/android.jar' 64273788
     Install-LocalTools build 'https://dl.google.com/android/repository/build-tools_r35_windows.zip' '5753C679A1B90BCF6FBC9945A2CE39DFB9E74F1DF0831A1E1866AE5B594326F0' 'android-15/aapt2.exe' 59878107
-    & ./android/build.ps1
+    & ./android/build.ps1 -InitializeSigningKey:$InitializeSigningKey
     & ./desktop/build.ps1 -DotnetRoot "$PSScriptRoot\.tools\sdk10"
     & ./.tools/sdk10/dotnet.exe run --project tests
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
