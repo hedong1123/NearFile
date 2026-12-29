@@ -60,6 +60,7 @@ static class PairTests
             phone.Send("项目已变化");
             try { await remove; throw new Exception("Deletion rejection ignored"); }
             catch (RemoteError) { }
+            foreach (bool legacyApproval in new[] { false, true })
             foreach (bool accept in new[] { false, true })
             {
                 int prompts = 0;
@@ -73,17 +74,18 @@ static class PairTests
                 latest.ReadExactly(count);
                 if (BinaryPrimitives.ReadInt32BigEndian(count) != 2 ||
                     phone.Read() != "i7" || phone.Read() != "v9") throw new Exception("Wrong media selection");
-                for (int i = 0; i < 2; i++)
+                for (int i = 0; legacyApproval && i < 2; i++)
                 {
                     phone.Send("WAIT");
                     if (phone.Read() != "POLL") throw new Exception("Lost confirmation session");
                 }
-                phone.Send(accept ? "OK" : "手机已取消删除");
-                try { await batch; if (!accept) throw new Exception("Cancellation ignored"); }
-                catch (RemoteError) when (!accept) { }
-                if (prompts != 1) throw new Exception("Unexpected mobile approval prompt count");
+                string response = accept ? "OK" : legacyApproval ? "手机已取消删除" : "请授权 DCIM/Camera/";
+                phone.Send(response);
+                try { await batch; if (!accept) throw new Exception("Deletion failure ignored"); }
+                catch (RemoteError ex) when (!accept && ex.Message == response) { }
+                if (prompts != (legacyApproval ? 1 : 0)) throw new Exception("Unexpected mobile approval prompt count");
             }
-            Console.WriteLine("File deletion guards, batch media approval and cancellation passed.");
+            Console.WriteLine("File guards, desktop-only album deletion, missing grants and legacy approvals passed.");
         }
         using (var good = Connect(restarted, id, key, out var session))
         {

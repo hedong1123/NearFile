@@ -39,7 +39,6 @@ public partial class MainWindow
         }
         string target = items.Length == 1 ? $"「{items[0].Name}」" : $"选中的 {items.Length} 项";
         string warning = items.Any(i => i.IsDirectory) ? "所选文件夹内的全部内容也将删除。\n" : "";
-        if (albumMode) warning += "手机可能需要再次确认。\n";
         if (MessageBox.Show(this, $"从手机「{DeviceTitle.Text}」删除{target}？\n{warning}删除后可能无法恢复。",
                 "删除手机原件", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel)
                 != MessageBoxResult.OK || session != current || busy) return;
@@ -60,7 +59,7 @@ public partial class MainWindow
                     {
                         w.DeleteMedia(media, () => Dispatcher.InvokeAsync(() =>
                         {
-                            if (session == current) Status.Text = "请在手机上打开「近传」，确认或取消相册删除请求";
+                            if (session == current) Status.Text = "旧版手机端正在等待确认，请在手机上处理。更新至 1.5 可改用目录授权。";
                         }));
                         return true;
                     });
@@ -91,7 +90,7 @@ public partial class MainWindow
                 Empty.Visibility = Show(updated.Count == 0);
             }
             Status.Text = $"已删除 {deleted} 项" + (deleted == items.Length ? "" : $"，未删除 {items.Length - deleted} 项");
-            if (error != null) Status.Text += " · " + error;
+            if (error != null) Status.Text = deleted == 0 ? error : Status.Text + " · " + error;
         }
         catch (Exception ex)
         {

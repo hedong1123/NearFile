@@ -1,13 +1,13 @@
 package app.nearby;
 
 import android.Manifest.permission;
-import android.app.PendingIntent;
-import android.app.RecoverableSecurityException;
 import android.content.*;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
 import android.provider.MediaStore;
 import android.provider.MediaStore.MediaColumns;
 import android.util.Size;
@@ -19,7 +19,7 @@ import java.util.*;
 final class Gallery {
     private final Context context;
     private final ContentResolver resolver;
-    private final Set<String> visible = new HashSet<>();
+    private final Map<String, Media> visible = new HashMap<>();
 
     Gallery(Context context) {
         this.context = context;
@@ -47,7 +47,7 @@ final class Gallery {
 
     static final class Media {
         String key, name, album;
-        long size, time, duration;
+        long size, time, duration, modified;
     }
 
     private static Uri collection(boolean video) {
@@ -72,10 +72,11 @@ final class Gallery {
                     Media m = new Media();
                     m.key = (video ? "v" : "i") + c.getLong(0);
                     m.name = name; m.size = c.getLong(2);
-                    m.time = c.getLong(5) > 0 ? c.getLong(5) : c.getLong(3) * 1000;
+                    m.modified = c.getLong(3);
+                    m.time = c.getLong(5) > 0 ? c.getLong(5) : m.modified * 1000;
                     m.album = c.isNull(4) ? "其他" : c.getString(4);
                     m.duration = video ? c.getLong(6) : 0;
-                    visible.add(m.key);
+                    visible.put(m.key, m);
                     result.add(m);
                 }
             }
@@ -85,42 +86,83 @@ final class Gallery {
 
     private Uri resolve(String key) throws IOException {
         boolean video = key.startsWith("v");
-        if (!visible.contains(key) || !allowed(context, video)) throw new IOException("请刷新相册");
+        if (!visible.containsKey(key) || !allowed(context, video)) throw new IOException("请刷新相册");
         return ContentUris.withAppendedId(collection(video), Long.parseLong(key.substring(1)));
     }
     InputStream read(String key) throws IOException {
         return resolver.openInputStream(resolve(key));
     }
 
-    interface Confirm {
-        void request(PendingIntent intent, int count) throws Exception;
+    static boolean localTree(Uri uri) {
+        return "com.android.externalstorage.documents".equals(uri.getAuthority()) &&
+            DocumentsContract.isTreeUri(uri);
     }
 
-    void delete(List<String> keys, Confirm confirm) throws Exception {
-        Set<Uri> targets = new LinkedHashSet<>();
-        for (String key : keys) targets.add(resolve(key));
-        if (Build.VERSION.SDK_INT >= 30) {
-            // On Android 11+ the system performs the deletion before returning RESULT_OK.
-            confirm.request(MediaStore.createDeleteRequest(resolver, targets), targets.size());
-        } else {
-            for (Uri uri : targets) {
-                if (Build.VERSION.SDK_INT == 29) deleteOnQ(uri, confirm);
-                else deleteOne(uri);
-            }
+    static Set<Uri> writableTrees(ContentResolver resolver) {
+        Set<Uri> result = new LinkedHashSet<>();
+        for (UriPermission grant : resolver.getPersistedUriPermissions()) {
+            if (grant.isReadPermission() && grant.isWritePermission() && localTree(grant.getUri()))
+                result.add(grant.getUri());
         }
-        visible.removeAll(keys);
+        return result;
     }
 
-    private void deleteOnQ(Uri uri, Confirm confirm) throws Exception {
-        try { deleteOne(uri); }
-        catch (RecoverableSecurityException e) {
-            confirm.request(e.getUserAction().getActionIntent(), 1);
-            deleteOne(uri);
+    void delete(List<String> keys) throws IOException {
+        // Resolve the entire batch before making any changes. A mixed selection
+        // with a missing grant must not delete the already writable items.
+        Set<Uri> trees = writableTrees(resolver);
+        Map<String, Uri> targets = new LinkedHashMap<>();
+        Set<String> missing = new LinkedHashSet<>();
+        for (String key : new LinkedHashSet<>(keys)) {
+            Uri media = resolve(key);
+            Uri target = deletionTarget(media, visible.get(key), trees, missing);
+            if (target != null) targets.put(key, target);
+        }
+        if (!missing.isEmpty()) {
+            throw new IOException("请在手机「近传 → 相册 → 授权相册目录」中选择 " +
+                String.join("、", missing) + " 或其上级目录，再在电脑重试");
+        }
+        for (Map.Entry<String, Uri> entry : targets.entrySet()) {
+            Uri uri = entry.getValue();
+            boolean deleted = localTree(uri) ? DocumentsContract.deleteDocument(resolver, uri) :
+                resolver.delete(uri, null, null) == 1;
+            if (!deleted) throw new IOException("无法删除，请刷新相册");
+            visible.remove(entry.getKey());
         }
     }
 
-    private void deleteOne(Uri uri) throws IOException {
-        if (resolver.delete(uri, null, null) != 1) throw new IOException("无法删除，请刷新相册");
+    private Uri deletionTarget(Uri media, Media item, Set<Uri> trees, Set<String> missing) throws IOException {
+        boolean scoped = Build.VERSION.SDK_INT >= 29;
+        String[] columns = scoped ?
+            new String[]{"_display_name", "_size", "date_modified", "owner_package_name", "relative_path"} :
+            new String[]{"_display_name", "_size", "date_modified"};
+        String path;
+        try (Cursor c = resolver.query(media, columns, null, null, null)) {
+            if (c == null || !c.moveToFirst() || !item.name.equals(c.getString(0)) ||
+                item.size != c.getLong(1) || item.modified != c.getLong(2))
+                throw new IOException("项目已变化，请刷新相册");
+            if (!scoped || context.getPackageName().equals(c.getString(3))) return media;
+            path = c.getString(4);
+        }
+        // Let Android match the exact media URI to a persisted tree. Never
+        // construct a filesystem path from a display name or a LAN message.
+        Uri doc = null;
+        if (!trees.isEmpty()) {
+            try { doc = MediaStore.getDocumentUri(context, media); }
+            catch (SecurityException | IllegalArgumentException ignored) { }
+        }
+        if (doc == null || !localTree(doc) || !trees.contains(DocumentsContract.buildTreeDocumentUri(
+                doc.getAuthority(), DocumentsContract.getTreeDocumentId(doc)))) {
+            missing.add(path == null || path.isEmpty() ? item.album : path);
+            return null;
+        }
+        String[] fields = {Document.COLUMN_DISPLAY_NAME, Document.COLUMN_SIZE, Document.COLUMN_MIME_TYPE};
+        try (Cursor c = resolver.query(doc, fields, null, null, null)) {
+            if (c == null || !c.moveToFirst() || !item.name.equals(c.getString(0)) ||
+                item.size != c.getLong(1) || Document.MIME_TYPE_DIR.equals(c.getString(2)))
+                throw new IOException("原文件已变化，请刷新相册");
+        }
+        return doc;
     }
 
     byte[] preview(String key, boolean large) throws IOException {
