@@ -15,13 +15,12 @@ public final class Main extends Activity {
     private static final int INK = 0xff1c1d20, MUTED = 0xff70737a, LIGHT = 0xfff5f6f7;
     private LinearLayout page;
     private Sharing service;
-    private String confirming;
-    private Boolean decision;
+    private static final int SHARE_FOLDER = 1, DELETE_FOLDER = 5;
+    private static final int READ_WRITE = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     private final ServiceConnection binding = new ServiceConnection() {
         public void onServiceConnected(ComponentName name, IBinder binder) {
             service = ((Sharing.Local)binder).get();
             service.changed = Main.this::render;
-            finishDecision();
             render();
         }
         public void onServiceDisconnected(ComponentName name) { service = null; }
@@ -29,7 +28,6 @@ public final class Main extends Activity {
 
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (state != null) confirming = state.getString("confirming");
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.WHITE);
         scroll.setOnApplyWindowInsetsListener((v, in) -> {
@@ -102,51 +100,34 @@ public final class Main extends Activity {
         if (service != null && service.album && !Gallery.available(this)) service.setAlbum(false);
     }
     private void gap(LinearLayout parent) { parent.addView(new View(this), dp(8), 1); }
-    private void pick() {
+    private void pick(int request) {
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
-                      Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), 1);
+            .addFlags(READ_WRITE | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), request);
     }
-    protected void onSaveInstanceState(Bundle state) {
-        super.onSaveInstanceState(state);
-        state.putString("confirming", confirming);
-    }
-    private void confirmDelete(Link.Approval request) {
-        if (service == null || service.pending != request || request.result.isDone() || confirming != null) return;
-        confirming = request.id;
+    private void release(Uri uri) {
         try {
-            startIntentSenderForResult(request.intent.getIntentSender(), 5, null, 0, 0, 0);
-        } catch (IntentSender.SendIntentException | SecurityException e) {
-            confirming = null;
-            request.result.complete(false);
-            toast("无法打开系统删除确认");
-        }
-    }
-    private void finishDecision() {
-        if (service == null || decision == null) return;
-        Link.Approval pending = service.pending;
-        if (pending != null && pending.id.equals(confirming)) pending.result.complete(decision);
-        confirming = null;
-        decision = null;
+            getContentResolver().releasePersistableUriPermission(uri, READ_WRITE);
+        } catch (SecurityException e) { toast("请检查系统目录授权"); }
     }
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == 5) {
-            decision = result == RESULT_OK;
-            finishDecision();
+        if ((request != SHARE_FOLDER && request != DELETE_FOLDER) || result != RESULT_OK ||
+            data == null || data.getData() == null || (service == null && request == SHARE_FOLDER)) return;
+        Uri uri = data.getData();
+        if (request == DELETE_FOLDER && !Gallery.localTree(uri)) {
+            toast("请选择手机存储或 SD 卡中的相册目录");
             return;
         }
-        if (request != 1 || result != RESULT_OK || data == null || data.getData() == null || service == null) return;
-        Uri uri = data.getData();
-        int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
         try {
-            getContentResolver().takePersistableUriPermission(uri, flags);
+            getContentResolver().takePersistableUriPermission(uri, READ_WRITE);
+            if (request == DELETE_FOLDER) {
+                if (service != null) render();
+                toast("已授权，可在电脑上重试删除");
+                return;
+            }
             String old = service.folder;
             service.setFolder(uri.toString());
-            if (!old.isEmpty() && !old.equals(service.folder)) {
-                try { getContentResolver().releasePersistableUriPermission(Uri.parse(old), flags); }
-                catch (SecurityException ignored) {}
-            }
+            if (!old.isEmpty() && !old.equals(service.folder)) release(Uri.parse(old));
             start();
         } catch (SecurityException e) { toast("请授予目录的读写权限"); }
     }
@@ -182,16 +163,6 @@ public final class Main extends Activity {
         grow(text(heading, "近传", 30, INK, true));
         text(heading, s.sharing ? "●  正在共享" : "○  未共享", 13, s.sharing ? 0xff15845a : MUTED, false);
         text(page, Build.MODEL + "   /   Android " + Build.VERSION.RELEASE, 14, MUTED, false);
-        Link.Approval pending = s.pending;
-        if (pending != null && !pending.result.isDone()) {
-            LinearLayout review = panel();
-            text(review, "相册删除请求", 16, INK, true);
-            text(review, s.requester.name + " 请求删除 " + pending.count + " 项。请核对系统提示中的内容。", 14, MUTED, false);
-            LinearLayout buttons = row(review, true, 12);
-            button(buttons, "查看并确认", true, () -> confirmDelete(pending));
-            gap(buttons);
-            button(buttons, "取消", false, () -> pending.result.complete(false));
-        }
         LinearLayout share = panel();
         text(share, "文件夹", 16, INK, true);
         boolean empty = s.folder.isEmpty();
@@ -199,7 +170,7 @@ public final class Main extends Activity {
             DocumentsContract.getTreeDocumentId(Uri.parse(s.folder)), 14, MUTED, false);
         if (!empty) text(share, "已配对的电脑可查看、写入和删除其中的文件。", 13, MUTED, false);
         LinearLayout actions = row(share, true, 12);
-        button(actions, empty ? "选择文件夹" : "更换目录", empty && !s.album, this::pick);
+        button(actions, empty ? "选择文件夹" : "更换目录", empty && !s.album, () -> pick(SHARE_FOLDER));
         if (!empty) {
             gap(actions);
             button(actions, "取消授权", false, () -> {
@@ -207,15 +178,14 @@ public final class Main extends Activity {
                 s.setFolder("");
                 if (!s.album) s.pause();
                 else if (s.sharing) start();
-                try { getContentResolver().releasePersistableUriPermission(Uri.parse(old),
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); }
-                catch (SecurityException ignored) {}
+                release(Uri.parse(old));
+                render();
             });
         }
         LinearLayout gallery = panel();
         text(gallery, "相册", 16, INK, true);
         text(gallery, s.album ? (Gallery.limited(this) ? "已授权部分照片或视频" : "已授权照片和视频") :
-            "开启后，已配对的电脑可以浏览、下载、导入照片与视频，并请求删除。", 14, MUTED, false);
+            "开启后，已配对的电脑可以浏览、下载和导入照片与视频。", 14, MUTED, false);
         LinearLayout controls = row(gallery, true, 12);
         if (!s.album) button(controls, "共享相册", true, this::chooseAlbum);
         else {
@@ -226,6 +196,20 @@ public final class Main extends Activity {
             if (Gallery.limited(this)) {
                 gap(controls);
                 button(controls, "重新选择", false, this::chooseAlbum);
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            if (s.album) {
+                text(row(gallery, false, 10), "已配对电脑可直接删除近传导入的照片和视频。授权 DCIM、Pictures 等目录后，其中的相册内容也只需在电脑确认删除。", 13, MUTED, false);
+                button(row(gallery, true, 8), "授权相册目录", false, () -> pick(DELETE_FOLDER));
+            }
+            for (Uri root : Gallery.writableTrees(getContentResolver())) {
+                boolean shared = root.toString().equals(s.folder);
+                if (shared && !s.album) continue;
+                LinearLayout grant = row(gallery, true, 8);
+                grow(text(grant, DocumentsContract.getTreeDocumentId(root), 13, INK, false));
+                if (shared) text(grant, "共享文件夹", 13, MUTED, false);
+                else button(grant, "撤销", false, () -> { release(root); render(); });
             }
         }
         if (!empty || s.album) {
