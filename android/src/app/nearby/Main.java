@@ -73,6 +73,32 @@ public final class Main extends Activity {
         LinearLayout card = row(page, false, 12); card.setBackground(rounded(LIGHT, 18));
         card.setPadding(dp(18), dp(15), dp(18), dp(17)); return card;
     }
+    private void panelHeader(LinearLayout card, String title, String status, String details) {
+        card.setPadding(dp(18), dp(6), dp(6), dp(17));
+        LinearLayout header = row(card, true, 0);
+        header.setGravity(Gravity.TOP);
+        LinearLayout labels = row(header, false, 0);
+        grow(labels);
+        labels.setPadding(0, dp(9), 0, 0);
+        text(labels, title, 16, INK, true);
+        text(labels, status, 14, MUTED, false);
+        ImageButton more = new ImageButton(this) {
+            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas canvas) {
+                paint.setColor(MUTED);
+                for (int i = -1; i <= 1; i++)
+                    canvas.drawCircle(getWidth() / 2f, getHeight() / 2f + i * dp(6), dp(2), paint);
+            }
+        };
+        String caption = title + "共享说明";
+        more.setContentDescription(caption);
+        more.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x18000000), null, rounded(Color.WHITE, 24)));
+        more.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(caption)
+            .setMessage(details).setPositiveButton("知道了", null).show());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        header.addView(more, lp);
+    }
     private void start() {
         startForegroundService(new Intent(this, Sharing.class));
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)
@@ -164,11 +190,9 @@ public final class Main extends Activity {
         text(heading, s.sharing ? "●  正在共享" : "○  未共享", 13, s.sharing ? 0xff15845a : MUTED, false);
         text(page, Build.MODEL + "   /   Android " + Build.VERSION.RELEASE, 14, MUTED, false);
         LinearLayout share = panel();
-        text(share, "文件夹", 16, INK, true);
         boolean empty = s.folder.isEmpty();
-        text(share, empty ? "选择一个文件夹，允许已配对的电脑查看、写入和删除其中的文件。" :
-            DocumentsContract.getTreeDocumentId(Uri.parse(s.folder)), 14, MUTED, false);
-        if (!empty) text(share, "已配对的电脑可查看、写入和删除其中的文件。", 13, MUTED, false);
+        panelHeader(share, "文件夹", empty ? "未选择文件夹" : DocumentsContract.getTreeDocumentId(Uri.parse(s.folder)),
+            "共享期间，已配对的电脑可查看、写入和删除其中的文件。");
         LinearLayout actions = row(share, true, 12);
         button(actions, empty ? "选择文件夹" : "更换目录", empty && !s.album, () -> pick(SHARE_FOLDER));
         if (!empty) {
@@ -183,9 +207,11 @@ public final class Main extends Activity {
             });
         }
         LinearLayout gallery = panel();
-        text(gallery, "相册", 16, INK, true);
-        text(gallery, s.album ? (Gallery.limited(this) ? "已授权部分照片或视频" : "已授权照片和视频") :
-            "开启后，已配对的电脑可以浏览、下载和导入照片与视频。", 14, MUTED, false);
+        String albumDetails = "开启后，已配对的电脑可以浏览、下载和导入照片与视频。";
+        if (Build.VERSION.SDK_INT >= 29)
+            albumDetails += "\n\n已配对电脑可直接删除近传导入的照片和视频。授权 DCIM、Pictures 等目录后，其中的相册内容也只需在电脑确认删除。";
+        panelHeader(gallery, "相册", s.album ? (Gallery.limited(this) ? "已授权部分照片或视频" :
+            "已授权照片和视频") : "未开启相册共享", albumDetails);
         LinearLayout controls = row(gallery, true, 12);
         if (!s.album) button(controls, "共享相册", true, this::chooseAlbum);
         else {
@@ -200,7 +226,6 @@ public final class Main extends Activity {
         }
         if (Build.VERSION.SDK_INT >= 29) {
             if (s.album) {
-                text(row(gallery, false, 10), "已配对电脑可直接删除近传导入的照片和视频。授权 DCIM、Pictures 等目录后，其中的相册内容也只需在电脑确认删除。", 13, MUTED, false);
                 button(row(gallery, true, 8), "授权相册目录", false, () -> pick(DELETE_FOLDER));
             }
             for (Uri root : Gallery.writableTrees(getContentResolver())) {
