@@ -134,15 +134,16 @@ final class Gallery {
     private Uri deletionTarget(Uri media, Media item, Set<Uri> trees, Set<String> missing) throws IOException {
         boolean scoped = Build.VERSION.SDK_INT >= 29;
         String[] columns = scoped ?
-            new String[]{"_display_name", "_size", "date_modified", "owner_package_name", "relative_path"} :
+            new String[]{"_display_name", "_size", "date_modified", "owner_package_name", "relative_path", "volume_name"} :
             new String[]{"_display_name", "_size", "date_modified"};
-        String path;
+        String path, volume;
         try (Cursor c = resolver.query(media, columns, null, null, null)) {
             if (c == null || !c.moveToFirst() || !item.name.equals(c.getString(0)) ||
                 item.size != c.getLong(1) || item.modified != c.getLong(2))
                 throw new IOException("项目已变化，请刷新相册");
             if (!scoped || context.getPackageName().equals(c.getString(3))) return media;
             path = c.getString(4);
+            volume = c.getString(5);
         }
         // Let Android match the exact media URI to a persisted tree. Never
         // construct a filesystem path from a display name or a LAN message.
@@ -153,8 +154,11 @@ final class Gallery {
         }
         if (doc == null || !localTree(doc) || !trees.contains(DocumentsContract.buildTreeDocumentUri(
                 doc.getAuthority(), DocumentsContract.getTreeDocumentId(doc)))) {
-            missing.add(path == null || path.isEmpty() ? item.album : path);
-            return null;
+            doc = findGrantedDocument(media, trees, volume, path, item.name);
+            if (doc == null) {
+                missing.add(path == null || path.isEmpty() ? item.album : path);
+                return null;
+            }
         }
         String[] fields = {Document.COLUMN_DISPLAY_NAME, Document.COLUMN_SIZE, Document.COLUMN_MIME_TYPE};
         try (Cursor c = resolver.query(doc, fields, null, null, null)) {
@@ -163,6 +167,34 @@ final class Gallery {
                 throw new IOException("原文件已变化，请刷新相册");
         }
         return doc;
+    }
+
+    // Some providers return a plain document URI or use different casing for
+    // the same folder. A matching prefix alone never authorizes deletion.
+    private Uri findGrantedDocument(Uri media, Set<Uri> trees, String volume, String path, String name)
+            throws IOException {
+        if (volume == null || path == null || !path.endsWith("/")) return null;
+        String storage = "external_primary".equals(volume) ? "primary" : volume;
+        for (Uri root : trees) {
+            String id = DocumentsContract.getTreeDocumentId(root);
+            int colon = id.indexOf(':');
+            if (colon < 0 || !storage.equalsIgnoreCase(id.substring(0, colon))) continue;
+            String prefix = id.substring(colon + 1);
+            if (!prefix.isEmpty() && !prefix.endsWith("/")) prefix += "/";
+            if (!path.regionMatches(true, 0, prefix, 0, prefix.length())) continue;
+            Uri doc;
+            try {
+                doc = new Tree(resolver, root.toString()).findMediaDocument(path.substring(prefix.length()), name);
+            } catch (FileNotFoundException e) { continue; }
+            try (android.os.ParcelFileDescriptor source = resolver.openFileDescriptor(media, "r");
+                 android.os.ParcelFileDescriptor target = resolver.openFileDescriptor(doc, "r")) {
+                if (source == null || target == null) continue;
+                android.system.StructStat a = android.system.Os.fstat(source.getFileDescriptor());
+                android.system.StructStat b = android.system.Os.fstat(target.getFileDescriptor());
+                if (a.st_dev == b.st_dev && a.st_ino == b.st_ino) return doc;
+            } catch (android.system.ErrnoException e) { throw new IOException("无法核对相册原件", e); }
+        }
+        return null;
     }
 
     byte[] preview(String key, boolean large) throws IOException {

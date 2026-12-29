@@ -63,6 +63,11 @@ final class Tree implements Link.Storage {
         return resolver.openInputStream(doc(resolve(path)));
     }
 
+    Uri findMediaDocument(String relativePath, String name) throws IOException {
+        validate(name);
+        return doc(resolve(relativePath + name));
+    }
+
     public void delete(String path, boolean directory, long size, long modified) throws IOException {
         if (path.isEmpty()) throw new IOException("不能删除共享目录");
         String id = resolve(path);

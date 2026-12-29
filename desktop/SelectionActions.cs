@@ -91,10 +91,16 @@ public partial class MainWindow
             }
             Status.Text = $"已删除 {deleted} 项" + (deleted == items.Length ? "" : $"，未删除 {items.Length - deleted} 项");
             if (error != null) Status.Text = deleted == 0 ? error : Status.Text + " · " + error;
+            if (deleted != items.Length || error != null)
+                MessageBox.Show(this, Status.Text, "删除未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         catch (Exception ex)
         {
-            if (session == current) Status.Text = $"无法确认删除结果，请刷新检查 · {ex.Message}";
+            if (session == current)
+            {
+                Status.Text = $"无法确认删除结果，请刷新检查 · {error ?? ex.Message}";
+                MessageBox.Show(this, Status.Text, "无法确认删除结果", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
         finally { Ready(session); }
     }
