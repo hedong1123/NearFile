@@ -72,6 +72,8 @@ Windows x64 与 Android 8.0 及以上设备之间的局域网文件工具。由�
 ./build.ps1
 ```
 
+依赖下载中断后，重新运行 `./build.ps1` 即可复用 `.tools` 中已完成的分段。脚本会自动重试失败的分段，分段下载失败时再尝试整包下载。所有压缩包均通过 SHA-256 校验后才会解压。请保留 `.tools/nearfile-debug.jks`，以便后续构建的 APK 能覆盖安装。
+
 如已有 SDK，可分别执行以下命令。
 
 ```powershell
